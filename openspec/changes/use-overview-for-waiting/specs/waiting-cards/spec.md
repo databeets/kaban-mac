@@ -33,14 +33,14 @@ Check: automated, by the status line, `count` log entries and the menu bar item'
 - **THEN** the status line shows 2 waiting, and the menu lists exactly the `approve` card with the lane name `Approve` and the `awaiting-decision` card with the lane name `Awaiting decision`
 
 ### Requirement: Full read on connecting
-A full read SHALL be one `GET /api/v1/overview?group=waiting-on-me&limit=500` answered completely, followed by `GET /api/v1/boards` when "Board names" asks for it. Once it has succeeded, the app SHALL hold exactly the count and the cards of that answer, whatever it held before: a card the answer does not list SHALL no longer be shown. A read that fails SHALL change nothing held.
+A full read SHALL be one `GET /api/v1/overview?group=waiting-on-me&limit=500` answered completely; the app SHALL make no other request to learn what waits or what to show of it. Once the read has succeeded, the app SHALL hold exactly the count and the cards of that answer, whatever it held before: a card the answer does not list SHALL no longer be shown. A read that fails SHALL change nothing held.
 
 Check: automated, by the stand-in's recorded requests and the status line.
 
 #### Scenario: One read on connecting
 - **GIVEN** the stand-in has boards `alpha`, `beta` and `gamma` with cards in every lane
 - **WHEN** the app connects
-- **THEN** after the stream request the stand-in receives exactly one `GET /api/v1/overview?group=waiting-on-me&limit=500` and then exactly one `GET /api/v1/boards`, and no request for any path starting with `/api/v1/boards/`
+- **THEN** after the stream request the stand-in receives exactly one `GET /api/v1/overview?group=waiting-on-me&limit=500`, and no request for any path starting with `/api/v1/boards`
 
 #### Scenario: Empty server
 - **GIVEN** the stand-in has no boards and its overview has `count` 0
@@ -75,7 +75,7 @@ Check: automated, by the status line, `count` log entries and the times of the s
 #### Scenario: Entering a gate
 - **GIVEN** the app is connected with 0 waiting and a card is in `implement` on `alpha`
 - **WHEN** the card is moved to `verify`
-- **THEN** within 2 seconds the status line shows 1 waiting, and after the event the stand-in received exactly one `GET /api/v1/overview?group=waiting-on-me&limit=500` and no `GET /api/v1/boards`
+- **THEN** within 2 seconds the status line shows 1 waiting, and after the event the stand-in received exactly one `GET /api/v1/overview?group=waiting-on-me&limit=500` and no other request
 
 #### Scenario: Entering a gate of another workflow
 - **GIVEN** the app is connected with 0 waiting and a card is in `revising` on `docs`
@@ -153,7 +153,7 @@ Check: automated, with the stand-in changing its overview without an event; slow
 - **THEN** no `reread periodic` entry is written in those 3 minutes
 
 ### Requirement: What the app knows about a waiting card
-For each listed waiting card the app SHALL hold its id, board key, title, lane, the lane's name (`lane_name`), and whether it asks for an answer (spec `question-banners`), and its board's name ("Board names"). It SHALL list the cards that ask first and then the others, each in the order of the answer.
+For each listed waiting card the app SHALL hold its id, board key, title, lane, its board's name (`board_name`), the lane's name (`lane_name`), and whether it asks for an answer (spec `question-banners`). It SHALL list the cards that ask first and then the others, each in the order of the answer.
 
 Check: automated, through the menu bar item's menu and the board window's list of waiting cards, which show this order.
 
@@ -161,6 +161,11 @@ Check: automated, through the menu bar item's menu and the board window's list o
 - **GIVEN** the menu bar item is on, and the stand-in's overview lists, in this order, `task-0010` on `alpha` in `verify`, `task-0003` on `alpha` in `approve`, `task-0012` on `beta` in `needs-input`, and `task-0002` on `docs` in `awaiting-decision` with `open_questions` `["c1"]`
 - **WHEN** the app connects and the owner opens the menu bar item's menu
 - **THEN** the cards are listed as `task-0012`, `task-0002`, `task-0010`, `task-0003`, each with its title, its board's name and its lane's name
+
+#### Scenario: Board name from the entry
+- **GIVEN** the menu bar item is on, and the stand-in's overview lists `task-0006` on board `delta` with `board_name` `Delta work`, while its board list does not hold `delta` at all
+- **WHEN** the app connects and the owner opens the menu bar item's menu
+- **THEN** the entry for `task-0006` shows the board name `Delta work`, and the stand-in received no `GET /api/v1/boards`
 
 #### Scenario: Lane name as the server gives it
 - **GIVEN** the menu bar item is on, and the stand-in's overview lists `task-0005` on `alpha` with `card.lane` `approve` and `lane_name` `Sign-off`
@@ -174,8 +179,8 @@ Check: automated, through the menu bar item's menu and the board window's list o
 **Migration**: None for the owner. Checks that sent older or repeated `card.moved` events now find that the status line shows what the stand-in's next overview answer says.
 
 ### Requirement: Cards and boards the app has not seen
-**Reason**: The overview lists every waiting card of every board, with its title, so there is no unknown card or board to read. A board's name still comes from the board list ("Board names").
-**Migration**: None for the owner. Checks that expected `GET /api/v1/boards/<key>/cards` after an event for an unknown board or card now expect one overview read, and a board list read only for a board key the last list did not hold.
+**Reason**: The overview lists every waiting card of every board, with its title and its board's name, so there is no unknown card or board to read, and the app reads neither card lists nor the board list.
+**Migration**: None for the owner. Checks that expected `GET /api/v1/boards` or `GET /api/v1/boards/<key>/cards` after an event for an unknown board or card now expect one overview read and nothing else.
 
 ## ADDED Requirements
 
@@ -251,7 +256,7 @@ Check: automated, with the stand-in sending a burst, by the status line, `count`
 - **THEN** within 2 seconds of that last event the menu bar item's menu lists `task-0007  Final title`
 
 ### Requirement: What the app reads from an answer
-From an overview answer the app SHALL read only `last_event`, and of the group `waiting-on-me` its `count` and, for each entry, `card.id`, `card.board`, `card.title`, `card.lane`, `card.lane_revision`, `card.open_questions` and `lane_name`. Every other key, every other group and their values SHALL be ignored, so that keys the server adds later change nothing.
+From an overview answer the app SHALL read only `last_event`, and of the group `waiting-on-me` its `count` and, for each entry, `card.id`, `card.board`, `card.title`, `card.lane`, `card.lane_revision`, `card.open_questions`, `board_name` and `lane_name`. Every other key, every other group and their values SHALL be ignored, so that keys the server adds later change nothing.
 
 Check: automated, with the stand-in adding keys and groups, by the status line and the menu.
 
@@ -289,28 +294,3 @@ Check: automated, with the stand-in counting more cards than it lists, by the st
 - **GIVEN** the menu bar item is on, and the stand-in's overview has `count` 620 and lists 500 entries
 - **WHEN** the app connects and the owner opens the menu bar item's menu
 - **THEN** the status line shows 620 waiting, and the menu shows `620 waiting for you`, ten card entries and `and 610 more`
-
-### Requirement: Board names
-The app SHALL show each card's board by the `name` that `GET /api/v1/boards` gives for its key. It SHALL read the board list after the overview at every connection attempt, and again after a read that names a board key the last list did not hold. A key the list still does not hold SHALL be shown as the key, and SHALL NOT cause another board list read before the next connection.
-
-Check: automated, by the stand-in's recorded requests and the menu.
-
-#### Scenario: Names on connecting
-- **GIVEN** the menu bar item is on, the stand-in has board `alpha` named `Alpha project`, and a waiting card on it
-- **WHEN** the app connects and the owner opens the menu
-- **THEN** the card's entry shows the board name `Alpha project`
-
-#### Scenario: A new board
-- **GIVEN** the app is connected to the stand-in, which has only board `alpha`
-- **WHEN** the stand-in creates board `delta` named `Delta work`, creates a card on it and moves the card to `approve`
-- **THEN** the stand-in receives `GET /api/v1/boards` after the overview read that first lists that card, and within 2 seconds of the move the menu lists the card with the board name `Delta work`
-
-#### Scenario: No board list read for known boards
-- **GIVEN** the app is connected and every board key the stand-in's overview names is in its board list
-- **WHEN** the stand-in moves five cards on `alpha`, each with an event
-- **THEN** the stand-in receives no `GET /api/v1/boards` after the connection's first
-
-#### Scenario: A board the list does not hold
-- **GIVEN** the app is connected and the stand-in's board list does not hold `ghost`
-- **WHEN** the stand-in's overview starts listing a card on board `ghost`, and the stand-in then sends five more events
-- **THEN** the menu shows `ghost` as that card's board name, and the stand-in received exactly one `GET /api/v1/boards` after the first read that named `ghost`

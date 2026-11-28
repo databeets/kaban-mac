@@ -8,6 +8,7 @@ See `proposal.md` for why and what, and the eight delta specs for behaviour. Thi
 - `WaitingStore` holds a record (lane, revision, title) for every card of every board, merges events by revision, stages events during reads (`recorded`, `fullReadsInFlight`, `boardReadsInFlight`), counts the three lanes of `Lane.waiting`, keeps `questions` (cards in `needs-input` with their revision) and returns `BannerDecision`s. `waitingCards` sorts every waiting card on every call. That sort, and a snapshot published per event, are what made 2,000 events against 3,000 cards take about 18 seconds: each event costs work in proportion to the cards held.
 - `SSEParser` implements the SSE framing; it keeps `lastEventID` across messages, as the SSE standard's "last event ID buffer" does, so a message dispatched after an event carries that event's id even when it has no `id` line of its own. `EventStream` decodes only `card.moved` messages into `MoveEvent`s.
 - `KabanClient` has `boards()`, `cards(board:)`, `checkWebApp()` and `openEventStream()`, with `check(_:)` turning statuses into `ClientError`s; `ConnectionSupervisor.immediateReason` maps `refused` and `notKaban`/`badStatus` to an immediate not-connected reason.
+- `Texts.menuEntry(card)` writes each menu entry as one title, `<id>  <title> — <board name>`, which is the menu item's accessible text (first change, `menu-bar-item`, "A waiting card is read out with its board"); `WaitingListView` shows `cardLine` and the board's name as two texts in one combined accessibility element.
 - `BannerBatcher` (one-second batch, summary above three) and the notifier's address-change guards are kept unchanged; `BannerLedger` and the notifier side are untouched.
 
 The server's contract is `add-overview`'s spec `overview` and its design decisions 1 and 6, `add-stream-ping`, and the standing card and event specs (see proposal, Impact).
@@ -35,11 +36,10 @@ The app's own requests, all `GET`, with no `Origin`, no `Authorization` and no b
 | Request | When | What the app reads | What it ignores |
 | --- | --- | --- | --- |
 | `/api/v1/events/stream` | first, on every attempt | status 200 and `Content-Type: text/event-stream`; per message only whether it has its own non-empty `id` line, that id, and whether its event type is `stream.ping`; that bytes arrive | data of every message; every other event type's meaning; comment lines |
-| `/api/v1/overview?group=waiting-on-me&limit=500` | after the stream's headers; then per "When to read" | `last_event` (string or `null`); in `groups`, the one object whose `group` is `waiting-on-me`: `count`, and per entry `card.id`, `card.board`, `card.title`, `card.lane`, `card.lane_revision`, `card.open_questions` (optional), `lane_name` | `at`; every other group; `reasons`, `lane_entered`; every other card key (`run`, `comment_count`, `revision`, …); any key added later |
-| `/api/v1/boards` | after the overview at every attempt; again after a read that names a board key the last list did not hold | per board `key` and `name` | `created` and every other key |
+| `/api/v1/overview?group=waiting-on-me&limit=500` | after the stream's headers; then per "When to read" | `last_event` (string or `null`); in `groups`, the one object whose `group` is `waiting-on-me`: `count`, and per entry `card.id`, `card.board`, `card.title`, `card.lane`, `card.lane_revision`, `card.open_questions` (optional), `board_name`, `lane_name` | `at`; every other group; `reasons`, `lane_entered`; every other card key (`run`, `comment_count`, `revision`, …); any key added later |
 | `/` | the board window's page check | unchanged | unchanged |
 
-`GET /api/v1/boards/<key>/cards` is no longer sent. The query string is fixed and written in that order, so the stand-in can match it exactly.
+These three are all the app's own requests. `GET /api/v1/boards` and `GET /api/v1/boards/<key>/cards` are no longer sent: the entry carries the board's name (`board_name`, from the server's amended `add-overview`), and nothing else in the app needs the board list. The query string is fixed and written in that order, so the stand-in can match it exactly.
 
 Decoding (`KabanDecoding.overview(from:)`, replacing `cards(from:)` and `moveEvent(from:)`): `JSONSerialization`, as today, so unknown keys cost nothing and need no model. The checks of spec `server-connection`, "What an overview answer must hold" and "What an overview entry must hold", and spec `waiting-cards`, "Open questions may be absent": a missing or mistyped required key throws `NotKabanError`, which `KabanClient.overview()` turns into `ClientError.notKaban`. `count` is read with the existing `integer(_:)` (no booleans, no fractions) and must be zero or more. Exactly one `waiting-on-me` element is required; a second one is not Kaban. Nothing checks `count` against the number of entries: a `count` above it is the cut answer of spec `waiting-cards`, "Answers that list fewer cards than they count", and a `count` below it is believed as the count while the entries are still listed.
 
@@ -49,7 +49,7 @@ Event ids are compared with Swift's `String` comparison of their Unicode scalars
 
 ### 2. What goes away from the first change's reading code
 
-Removed from `KabanCore`: `KabanClient.cards(board:)`, `cardsPath(board:)`, `CardSnapshot`, `MoveEvent`, `KabanDecoding.cards(from:)` and `moveEvent(from:)`; in `WaitingStore` the per-card records, `merge`, `recorded`, `overlayRecorded`, `beginFullRead`/`abandonFullRead`/`beginBoardRead`/`abandonBoardRead`, `applyCards`, `applyBoardList`, `readBoards`, `EventOutcome` and `ReadRequest`; in `ConnectionSupervisor` the `Job` enum and its queue, `readingBoards`, `awaitingTitle` and the title-wait logic (`titleReadPending`, `releaseAwaiting`, `releaseAllAwaiting`), and `periodicReread` of 300 seconds; in `Lanes.swift` the set `Lane.waiting`, `isWaiting` and `waitingRank` (a `Lane` stays an opaque string; `Lane.needsInput` stays, for the ask rule). `RereadReason.newBoard` goes; `event` comes. Their unit tests go with them (`WaitingStoreTests`, parts of `SupervisorTests` and `ReviewFixTests`), replaced by the tests of tasks 2 to 4.
+Removed from `KabanCore`: `KabanClient.cards(board:)`, `cardsPath(board:)`, `CardSnapshot`, `MoveEvent`, `KabanDecoding.cards(from:)` and `moveEvent(from:)`; `KabanClient.boards()`, `boardsPath`, `BoardInfo` and `KabanDecoding.boards(from:)`; in `WaitingStore` the per-card records, `merge`, `recorded`, `overlayRecorded`, `beginFullRead`/`abandonFullRead`/`beginBoardRead`/`abandonBoardRead`, `applyCards`, `applyBoardList`, `readBoards`, `boards`, `EventOutcome` and `ReadRequest`; in `ConnectionSupervisor` the `Job` enum and its queue, `readingBoards`, `awaitingTitle` and the title-wait logic (`titleReadPending`, `releaseAwaiting`, `releaseAllAwaiting`), and `periodicReread` of 300 seconds; in `Lanes.swift` the set `Lane.waiting`, `isWaiting` and `waitingRank` (a `Lane` stays an opaque string; `Lane.needsInput` stays, for the ask rule). `RereadReason.newBoard` goes; `event` comes. Their unit tests go with them (`WaitingStoreTests`, parts of `SupervisorTests` and `ReviewFixTests`), replaced by the tests of tasks 2 to 4.
 
 The title wait goes because every entry carries its card's title: a banner is never posted without one.
 
@@ -79,12 +79,12 @@ Rejected: keeping the `AsyncStream<Job>` queue with deduplication. It already co
 
 ```
 open stream (headers within 10 s)                       unchanged
-scheduler = ReadScheduler(); read(.connect)
+scheduler = ReadScheduler(); read(.connect)   the connect read is the overview alone
 task group:
   stream task:   for each message: note bytes; if ping: pingSeen = true
                  if own id: act on scheduler.event(id)
   reader task:   loop over a single-element signal: perform one read at a time
-                   log `reread <reason>`; GET overview; GET boards if wanted (decision 6)
+                   log `reread <reason>`; GET overview
                    apply to WaitingStore; publish; act on scheduler.answered(last_event)
                    restart the 60-second timer
                  after the connect read: markConnected (unchanged)
@@ -100,10 +100,10 @@ The reader task waits on an `AsyncStream<Void>` with `bufferingPolicy: .bufferin
 
 `WaitingStore` keeps its name and its place as the pure value the supervisor feeds:
 
-- `apply(answer: OverviewAnswer, boardNames: [String: String], kind: ReadKind) -> [BannerDecision]`, where `ReadKind` is `.baseline` (the first full read after launch or an address change), `.afterOutage` (the first read after a reconnect) or `.live`.
+- `apply(answer: OverviewAnswer, kind: ReadKind) -> [BannerDecision]`, where `ReadKind` is `.baseline` (the first full read after launch or an address change), `.afterOutage` (the first read after a reconnect) or `.live`.
 - It holds `count` (the answer's `count`), `entries` (in the answer's order, at most 500), `complete` (`count == entries.count`, or fewer), and `asks: [CardRef: Int]`, the asks it holds as asking, keyed by card with their `lane_revision`.
 - `waitingCards` is computed once per `apply` and stored: a stable partition of the entries into asking and not asking, each keeping the answer's order (spec `waiting-cards`, "What the app knows about a waiting card"). With at most 500 entries this is microseconds; it is not recomputed per event, because events no longer touch the store.
-- `WaitingCard` gains `laneName: String` and `asks: Bool`; `boardName` comes from the names map, or the key when it has none (decision 6).
+- `WaitingCard` gains `laneName: String` and `asks: Bool`; `boardName` is the entry's `board_name`.
 - The count logged as `count <n>` and shown everywhere is the answer's `count`, so a badge of 1234 needs only 500 entries.
 
 **Asks and banner decisions** (spec `question-banners`, "What a question is" and the modified requirements):
@@ -118,15 +118,11 @@ Decisions go to the existing `handle(_:found:)` path: posts from one read are "f
 
 Rejected: identifying an ask by `lane_entered` (whole seconds; a card moved out and back within one second would look unchanged), by the card's `revision` (any edit raises it, so a title change would post a second banner), or by the newest open question's id (a card in `needs-input` that gains a first question would get a second banner for the same wait).
 
-### 6. Board names
+### 6. Board names come from the entry
 
-The supervisor keeps `boardNames: [String: String]` from the last `GET /api/v1/boards` of the current attempt, and `missingKeys: Set<String>`, keys the last list did not hold:
+Each entry's `board_name` is the board's name; the app keeps no board list and sends no `GET /api/v1/boards`. A full read, at connecting as later, is the overview request alone, and the attempt is connected once it has succeeded with the stream still open (spec `server-connection`, "Connected state"). A board renamed or created on the server shows its name in the next answer, with no rule of its own.
 
-- At every attempt the connect read is the overview and then the board list; the attempt is connected only after both (spec `server-connection`, "Connected state").
-- After any later answer, if it names a board key that is neither in `boardNames` nor in `missingKeys`, the same read also fetches the board list before applying the answer. Keys still absent go into `missingKeys` and are shown as the key.
-- A board list failure is a failed read like any other: the attempt is lost (decision 8 of the first change).
-
-This is the only place the app still reads the board list; it is the price of the entry carrying no board name (proposal, remaining assumption 10). If the server's entry gains a board name, decision 6 and its scenarios go and nothing else changes.
+Rejected: keeping the board list for names (the plan before the amendment), with a read per attempt and one for each unknown key; it is no longer needed and was the only request outside the overview.
 
 ### 7. The stream reader
 
@@ -139,7 +135,7 @@ Rejected: judging silence before the first ping, which would reconnect every 15 
 
 ### 8. What the app target changes
 
-- `MenuBarContent` and `WaitingListView`: the second text becomes `Texts.cardPlace(card)`, `"<board name> · <lane name>"`; `and N more` uses `snapshot.count - min(10, listed)` instead of the listed count, so a cut answer reads right (spec `waiting-cards`, "Answers that list fewer cards than they count").
+- `Texts.menuEntry(card)` becomes `<id>  <title> — <board name> · <lane name>`, still the menu item's one title and so its accessible text (spec `menu-bar-item`, "Menu contents" and "A waiting card is read out with its board"). `WaitingListView`'s second text becomes `Texts.cardPlace(card)`, `"<board name> · <lane name>"`, inside the existing combined accessibility element, so the list item's text holds all four (spec `board-window`, "Waiting list in the explanation"). In both, `and N more` uses `snapshot.count - min(10, listed)` instead of the listed count, so a cut answer reads right (spec `waiting-cards`, "Answers that list fewer cards than they count").
 - `Texts.reason(.tooOld)`: `the Kaban server at <address> is too old for this app`; the status line and the menu's connection line both use it (spec `app-settings`, "Status line"; spec `menu-bar-item`, "Menu contents").
 - `ExplanationChooser`: `.notConnected(.tooOld)` is handled like `.notConnected(.unreachable)`, so the board window follows its own page check (spec `board-window`, "Explanation follows the page check", unchanged).
 - `DockTile`, `Notifier`, `AppModel`, `BoardWindow`'s cases, the accessibility identifiers of the first change's decision 15: unchanged. No new identifier: the lane name is inside the existing menu entries and `board.waitingList`.
@@ -151,16 +147,16 @@ KabanCore/Sources/KabanCore/
   Overview.swift          new: OverviewAnswer, OverviewEntry, decoding (decision 1), EventID ordering
   ReadScheduler.swift     new: decision 3
   WaitingStore.swift      rewritten: decision 5
-  ConnectionSupervisor.swift  attempt as in decision 4; board names (decision 6); silence
-  KabanClient.swift       overview(), noOverview; cards() removed
+  ConnectionSupervisor.swift  attempt as in decision 4; silence
+  KabanClient.swift       overview(), noOverview; boards() and cards() removed
   SSEParser.swift         hasOwnID
   EventStream.swift       run(onMessage:onBytes:)
-  Models.swift            CardSnapshot, MoveEvent and their decoding removed
+  Models.swift            BoardInfo, CardSnapshot, MoveEvent and their decoding removed
   Lanes.swift             waiting set and ranks removed
   ActivityLog.swift       RereadReason.event, NotConnectedReason.tooOld, .streamSilent(address)
-  Presentation.swift      Texts.reason(.tooOld), Texts.cardPlace, ExplanationChooser, and-N-more count
+  Presentation.swift      Texts.reason(.tooOld), Texts.menuEntry with the lane, Texts.cardPlace, ExplanationChooser, and-N-more count
 App/
-  MenuBarContent.swift, BoardWindow.swift   second line and and-N-more
+  MenuBarContent.swift, BoardWindow.swift   the lane's name and and-N-more
 ```
 
 `KabanCore` still imports Foundation only. **No third-party dependency.**
@@ -172,9 +168,9 @@ Swift Testing, in `KabanCore/Tests/KabanCoreTests/`, over the fake transport and
 - decoding of the overview: every scenario of "What an overview answer must hold", "What an overview entry must hold", "Open questions may be absent", "What the app reads from an answer";
 - `ReadScheduler`: every scenario of "Which events call for a read", "Messages without an id call for no read", "Events during a read" and "One read at a time", as sequences of calls;
 - `WaitingStore`: "What waiting means", "Full read on connecting", "What the app knows about a waiting card", "Answers that list fewer cards than they count", and every `question-banners` scenario that decides a post or a withdrawal;
-- the supervisor with a fake client: request order and count on connecting, the board list rule, too-old at once and its recovery, the 60-second interval restarted by reads, silence after a ping and not before;
+- the supervisor with a fake client: request order and count on connecting (the overview alone, no board list), too-old at once and its recovery, the 60-second interval restarted by reads, silence after a ping and not before;
 - a burst test: a fake transport holding 3,000 cards' worth of entries (500 listed) answers each overview in 0.2 s of the fake clock, 2,000 events are fed in one chunk sequence; the test asserts at most 10 overview requests, never two open, and the final count, and, on the real clock, that the whole run takes under 2 seconds of wall time;
-- the loopback integration test (`IntegrationTests`, first change's task 3.7) changed to serve the overview, the board list and pings: it connects, counts, follows a move within 2 seconds, survives the stream closing, recounts after a restart with changed cards, and reports too-old for a server answering 404 at the overview.
+- the loopback integration test (`IntegrationTests`, first change's task 3.7) changed to serve the overview and pings (and no board list): it connects, counts, follows a move within 2 seconds, survives the stream closing, recounts after a restart with changed cards, and reports too-old for a server answering 404 at the overview.
 
 ### 11. Quality gates and build commands
 
@@ -199,16 +195,16 @@ The builder must not build these:
 - No reading of workflows, lane kinds, lane order, card lists, runs, comments or the other overview groups; no use of `reasons` or `lane_entered`.
 - No paging past 500 entries; no second request to find the cards beyond them.
 - No debouncing timer, no adaptive interval, no backoff on reads beyond the connection's retry schedule.
-- No cache of the board names between attempts, and no board list read for any reason but decision 6.
+- No board list read for any reason.
 - No new explanation case in the board window for the too-old server, and no fallback to card lists.
 - No setting for the interval, the limit or the silence time.
 
 ## Risks / Trade-offs
 
-- [More than 500 cards waiting: the server lists the 500 that waited longest, so a new ask among the rest gets no banner, and the menu and window show the oldest] → the count stays exact; no banner is withdrawn on a cut answer; 500 waiting is far above one owner's real load. A server option to order newest first, or a larger limit, would fix it; flagged to the orchestrator.
-- [The board list is one extra request per attempt, and the only part of the app still reading something outside the overview] → read once per attempt and only for unknown keys after that; it goes away if the entry gains the board's name.
+- [Known limit: more than 500 cards waiting. The server lists the 500 that waited longest, so a new ask among the rest gets no banner, and the menu and window show the oldest] → left as it is (proposal, "Known limits"): the count stays exact, no banner is withdrawn on a cut answer, and 500 waiting is far beyond what the app is for.
+- [The app depends on the server's amended entry carrying `board_name`] → an entry without it is not Kaban (spec `server-connection`, "What an overview entry must hold"), so a server built from the plan before the amendment shows "not a Kaban server"; task 1.1 confirms the archived server spec has it.
 - [A card in Approve or Verify now gets a banner once a question is open on it, which it never did] → intended by the generalisation (proposal, remaining assumption 5); banners can be switched off.
-- [A workflow whose question lane is not named `needs-input` gets banners only for cards with open questions] → the entry does not say which lane a workflow's `needs-input` outcome leads to; reading workflows to find it is out of scope.
+- [Known limit: a workflow whose question lane is not named `needs-input` gets banners only for cards with open questions] → left as it is (proposal, "Known limits"); the entry does not say which lane a workflow's `needs-input` outcome leads to, and reading workflows to find it is out of scope.
 - [During a long burst the app reads back to back, so the server computes the overview continuously] → each read is a few milliseconds for the server (its design decision 7) and one in flight at most; this is the overview design's own rule.
 - [A server whose clock goes back after a restart gives event ids that sort before `last_event`] → after a restart the app has reconnected and read anyway, and a `null` `last_event` makes every event call for a read; the 60-second read bounds any remaining miss.
 - [A server that answers slower than half a second breaks the 2-second bound] → the count is late but never wrong; the server's own spec bounds the overview at one second for 2,000 cards.
@@ -217,6 +213,6 @@ The builder must not build these:
 
 ## Migration Plan
 
-- **Order:** the server's `add-overview`, `add-runs`, `add-card-comments`, `add-stream-ping` and `add-actor-identity` are built and archived; then the first change of this repo is archived; then this change is built and archived.
+- **Order:** the server's `add-overview` (amended: `board_name` in each entry), `add-runs`, `add-card-comments`, `add-stream-ping` and `add-actor-identity` are built and archived; then the first change of this repo is archived; then this change is built and archived.
 - **Deploy:** update the server first. An app with this change against an older server shows `Not connected: the Kaban server at <address> is too old for this app` and the black Dock icon until the server is updated, then connects on its next retry, within about 10 seconds. An app without this change against the updated server keeps working as before (the endpoints it uses stay), counting three lane names.
 - **Rollback:** install the previous build with `scripts/install.sh`; it keeps no data, so nothing is migrated either way.

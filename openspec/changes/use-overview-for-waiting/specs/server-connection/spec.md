@@ -23,14 +23,14 @@ Check: automated, by the requests the stand-in records.
 - **THEN** the status line reads `Connected to <address>` within 5 seconds, and every request the stand-in receives carries `Host: localhost` or `Host: localhost:80`
 
 ### Requirement: Read-only requests
-The app's own requests SHALL be `GET` requests for exactly `/api/v1/events/stream` (with no query), `/api/v1/overview?group=waiting-on-me&limit=500`, `/api/v1/boards` (with no query) and `/`, with no `Origin` header, no `Authorization` header and no body. The app SHALL NOT send any other method, path or query itself. Requests made by the web page in the board window are not the app's own.
+The app's own requests SHALL be `GET` requests for exactly `/api/v1/events/stream` (with no query), `/api/v1/overview?group=waiting-on-me&limit=500` and `/`, with no `Origin` header, no `Authorization` header and no body. The app SHALL NOT send any other method, path or query itself. Requests made by the web page in the board window are not the app's own.
 
 Check: automated, with a stand-in that serves no web app.
 
 #### Scenario: A session sends only reads
 - **GIVEN** the stand-in has boards `alpha` and `docs` and answers `/` with 404
 - **WHEN** the app runs for 30 seconds while the stand-in sends five `card.moved` events, a `card.updated` event and two `stream.ping` messages, and the board window is opened
-- **THEN** every request the stand-in received is a `GET` for one of the four, without an `Origin` header, without an `Authorization` header and without a body, and none is for a path starting with `/api/v1/boards/`
+- **THEN** every request the stand-in received is a `GET` for one of the three, without an `Origin` header, without an `Authorization` header and without a body, and none is for a path starting with `/api/v1/boards`
 
 ### Requirement: Stream before reading
 On every connection attempt the app SHALL open `GET /api/v1/events/stream` and wait for its response headers before sending its overview request, so that no change made during the read is missed.
@@ -56,11 +56,6 @@ Check: automated, by the status line and log entries.
 - **GIVEN** the stand-in has board `alpha` with no cards
 - **WHEN** the app is launched pointed at it
 - **THEN** the status line reads `Connected to <address>` and a `connection` log entry `state connected <address>` is written
-
-#### Scenario: Not connected before the board list
-- **GIVEN** the stand-in answers the stream and the overview normally, and holds `GET /api/v1/boards` for 5 seconds
-- **WHEN** the app is launched pointed at it
-- **THEN** no `state connected <address>` entry is written before the stand-in has answered `GET /api/v1/boards`
 
 ### Requirement: Losing the connection
 The app SHALL count the connection as lost when the stream ends or fails, or when a request fails to connect, gets no complete answer within 10 seconds (for the stream: no response headers within 10 seconds), or answers with a status other than 200. It SHALL then close the stream, end any open read, keep the last known waiting cards, and retry.
@@ -118,17 +113,12 @@ Check: manual, since a check cannot put the Mac to sleep; a person sleeps and wa
 - **THEN** within 5 seconds of waking the stand-in receives a new stream request, and the status line reads `Not connected: <address> is not a Kaban server` throughout, never `Connecting`
 
 ### Requirement: Something other than Kaban at the address
-When something answers at the address but not as Kaban does (a status other than 200, 421, 403, a server error from 500 to 599, or a 404 to the overview request after the stream opened; a redirect; a stream without `Content-Type: text/event-stream`; an answer that is not what "What an overview answer must hold" or the board list requires), the app SHALL report at once that the address is not a Kaban server, and keep retrying. A 421 or 403 SHALL be reported as the server refusing the address.
+When something answers at the address but not as Kaban does (a status other than 200, 421, 403, a server error from 500 to 599, or a 404 to the overview request after the stream opened; a redirect; a stream without `Content-Type: text/event-stream`; an answer that is not what "What an overview answer must hold" requires), the app SHALL report at once that the address is not a Kaban server, and keep retrying. A 421 or 403 SHALL be reported as the server refusing the address.
 
 Check: automated, with the stand-in answering wrongly, and the status line.
 
 #### Scenario: Not Kaban
 - **GIVEN** the stand-in answers the stream normally and the overview request with 200 and `text/html`
-- **WHEN** the app connects
-- **THEN** the status line reads `Not connected: <address> is not a Kaban server`
-
-#### Scenario: Board list that is not Kaban's
-- **GIVEN** the stand-in answers the stream and the overview normally and `GET /api/v1/boards` with 200 and the JSON object `{"items": []}`
 - **WHEN** the app connects
 - **THEN** the status line reads `Not connected: <address> is not a Kaban server`
 
@@ -205,12 +195,17 @@ Check: automated, with the stand-in answering malformed overviews, by the status
 - **THEN** the status line reads `Not connected: <address> is not a Kaban server`
 
 ### Requirement: What an overview entry must hold
-Each entry of the group `waiting-on-me` SHALL be a JSON object with a `card` object holding `id`, `board`, `title` and `lane` as strings and `lane_revision` as a whole number, and with `lane_name` a string. An entry without any of them, or with one of another type, SHALL make the whole answer count as not Kaban.
+Each entry of the group `waiting-on-me` SHALL be a JSON object with a `card` object holding `id`, `board`, `title` and `lane` as strings and `lane_revision` as a whole number, and with `board_name` and `lane_name` strings. An entry without any of them, or with one of another type, SHALL make the whole answer count as not Kaban.
 
 Check: automated, with the stand-in answering malformed entries, by the status line.
 
 #### Scenario: Entry without a lane name
 - **GIVEN** the stand-in's overview lists one entry whose object has no key `lane_name`
+- **WHEN** the app connects
+- **THEN** the status line reads `Not connected: <address> is not a Kaban server`
+
+#### Scenario: Entry without a board name
+- **GIVEN** the stand-in's overview lists one entry whose object has no key `board_name`
 - **WHEN** the app connects
 - **THEN** the status line reads `Not connected: <address> is not a Kaban server`
 
@@ -228,7 +223,7 @@ Check: automated, with the stand-in answering the overview with 404, by the stat
 - **GIVEN** the stand-in answers the stream, `GET /api/v1/boards` and every board's card list as the server's first slice did, and the overview request with 404 and a JSON `error` body
 - **WHEN** the app is launched pointed at it
 - **THEN** within 2 seconds of the 404 the status line reads `Not connected: the Kaban server at <address> is too old for this app` and the log has `state not-connected <address> too-old`, `icon not-connected` and `badge none`
-- **AND** the stand-in receives no request for a path starting with `/api/v1/boards/`, and keeps receiving stream requests on the retry schedule
+- **AND** the stand-in receives no request for a path starting with `/api/v1/boards`, and keeps receiving stream requests on the retry schedule
 
 #### Scenario: Server updated
 - **GIVEN** the app is not connected with reason `too-old`
