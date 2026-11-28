@@ -1,0 +1,67 @@
+# Spec Delta
+
+## Purpose
+
+Offers an optional, small menu bar item that repeats the count, lists the waiting cards and shows the connection state, as an extra view for an owner who wants it; the Dock badge stays the primary signal.
+
+## ADDED Requirements
+
+### Requirement: Optional item
+The app SHALL show its menu bar item only while the setting "Show in menu bar" is on; it is off by default. Switching the setting SHALL add or remove the item at once, without relaunching.
+
+Check: automated, through the system menu bar's accessibility tree in UI tests (design, decision 15).
+
+#### Scenario: Off by default
+- **GIVEN** a fresh install
+- **WHEN** the app is launched
+- **THEN** the menu bar has no item belonging to Kaban
+
+#### Scenario: Switched on
+- **GIVEN** the app is running with the menu bar item off
+- **WHEN** the owner turns on "Show in menu bar" in settings
+- **THEN** within 1 second a Kaban item is in the menu bar, and turning the setting off removes it within 1 second
+
+### Requirement: Item label
+The item SHALL show the Kaban mark, followed by the count when connected and the count is above zero. Its accessibility label SHALL be `Kaban, N waiting`, `Kaban, nothing waiting` or `Kaban, not connected`.
+
+Check: automated through the item's accessibility label; the mark's look is manual.
+
+#### Scenario: Count in the label
+- **GIVEN** the menu bar item is on and the app is connected with 3 waiting
+- **WHEN** UI tests read the item
+- **THEN** its accessibility label is `Kaban, 3 waiting` and its title shows `3`
+
+#### Scenario: Not connected
+- **GIVEN** the menu bar item is on and nothing has answered at the server address for 10 seconds
+- **WHEN** UI tests read the item
+- **THEN** its accessibility label is `Kaban, not connected`
+
+### Requirement: Menu contents
+The item's menu SHALL hold, in order: a heading `N waiting for you` or `Nothing waiting`; up to ten waiting cards in the order of the `waiting-cards` spec, each as `<id>  <title>` with its board's name; `and N more` when there are more than ten; the connection state, with `Try again` while not connected; `Open Board`; `Settings…`; `Quit Kaban`.
+
+Check: automated, by reading the open menu's items in UI tests.
+
+#### Scenario: Twelve waiting
+- **GIVEN** the menu bar item is on and the app is connected with 12 waiting
+- **WHEN** the owner opens the item's menu
+- **THEN** the menu shows `12 waiting for you`, ten card entries, `and 2 more`, `Connected to <address>`, `Open Board`, `Settings…` and `Quit Kaban`, in that order
+
+#### Scenario: Not connected menu
+- **GIVEN** the menu bar item is on and the server address does not answer
+- **WHEN** the owner opens the item's menu
+- **THEN** it shows the connection state `Not connected` with a `Try again` entry, and choosing `Try again` makes the app start a connection attempt at once
+
+### Requirement: Menu actions
+Choosing a card entry SHALL show the board window at `/boards/<key>` for that card's board. Choosing `and N more` or `Open Board` SHALL show it at `/`. `Settings…` SHALL open the settings window and `Quit Kaban` SHALL quit the app.
+
+Check: automated, through UI tests choosing entries and the stand-in's recorded requests.
+
+#### Scenario: Open a card's board
+- **GIVEN** the menu bar item is on, the stand-in serves an HTML page for every path outside `/api/`, and a waiting card is on board `beta`
+- **WHEN** the owner chooses that card in the menu
+- **THEN** the board window is in front and the stand-in receives `GET /boards/beta`
+
+#### Scenario: Quit from the menu
+- **GIVEN** the menu bar item is on
+- **WHEN** the owner chooses `Quit Kaban`
+- **THEN** the app's process ends and the stand-in sees its stream closed
