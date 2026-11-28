@@ -177,8 +177,15 @@ private func connectedHarness(_ cards: [(id: String, lane: Lane, revision: Int)]
         #expect(h.transport.overviewRequests.count == 2)
         await h.clock.advance(by: .seconds(6), step: .milliseconds(100))
         #expect(h.transport.mostOpenReads == 1)
-        // The interval's read comes after the open one, not beside it.
-        #expect(h.messages.filter { $0.hasPrefix("reread") } == ["reread connect", "reread event", "reread periodic"])
+        // The interval that fell due during the open read is dropped: that read's answer, at 64 s, restarts the
+        // 60 seconds.
+        #expect(h.messages.filter { $0.hasPrefix("reread") } == ["reread connect", "reread event"])
+        await h.clock.advance(by: .seconds(54), step: .milliseconds(100))
+        #expect(h.clock.now() < .seconds(124))
+        #expect(!h.messages.contains("reread periodic"))
+        await h.clock.advance(by: .seconds(1), step: .milliseconds(100))
+        #expect(await eventually { h.messages.contains("reread periodic") })
+        #expect(h.transport.overviewRequests.last?.at == .seconds(124))
         await h.stop()
     }
 
@@ -196,6 +203,111 @@ private func connectedHarness(_ cards: [(id: String, lane: Lane, revision: Int)]
         await h.clock.advance(by: .seconds(1), step: .milliseconds(100))
         let streams = h.transport.requests.filter { $0.path == streamPath }.map { ($0.at - asked).seconds }
         #expect(streams.count == 2 && abs(streams[1] - 11) < 0.15)
+        await h.stop()
+    }
+}
+
+@Suite struct BaselineAndAddressTests {
+    /// Spec `question-banners`, "Answered", for a question already there at the first read: the banner this run
+    /// never posted (one an earlier run left, kept at launch) is withdrawn when the question is answered.
+    @Test func aQuestionFromTheFirstReadIsWithdrawnWhenAnswered() async {
+        let h = await connectedHarness([card("task-0008", .needsInput, 3)])
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(500))
+        #expect(h.banners.isEmpty)
+        #expect(h.last?.askingCards == [CardRef(board: "alpha", card: "task-0008")])
+        h.transport.moveWithEvent("alpha", "task-0008", to: .implement)
+        #expect(await eventually { h.banners == [.withdraw(CardRef(board: "alpha", card: "task-0008"))] })
+        await h.stop()
+    }
+
+    /// A read the old address answers after an address change is not applied to the new address's count.
+    @Test func anOldAddressesAnswerIsNotApplied() async throws {
+        let clock = ManualClock()
+        let a = FakeTransport(clock: clock)
+        a.setBoards([("alpha", "Alpha")])
+        a.setCards("alpha", [card("task-0001", .implement)] + (2...8).map { card("task-000\($0)", .implement) })
+        let b = FakeTransport(clock: clock)
+        b.setBoards([("beta", "Beta")])
+        b.setCards("beta", [card("task-0101", .approve), card("task-0102", .verify)])
+        let addressB = try #require(ServerAddress(parsing: "http://localhost:4999"))
+        let log = RecordingLogSink()
+        let last = Locked<ConnectionSnapshot?>(nil)
+        let supervisor = ConnectionSupervisor(
+            address: .standard, clock: clock, log: log,
+            makeClient: { address in
+                KabanClient(address: address, transport: address == addressB ? b : a, clock: clock)
+            },
+            onSnapshot: { snapshot in last.withLock { $0 = snapshot } }, onBanners: { _, _ in })
+        await supervisor.start()
+        #expect(await eventually { last.withLock { $0?.phase } == .connected })
+        // On A, 7 cards move into gates; the read their event calls for is held past the change.
+        a.gate(overviewTarget)
+        for index in 2...8 { a.move("alpha", "task-000\(index)", to: .approve) }
+        a.sendEvent()
+        #expect(await eventually { a.overviewRequests.count == 2 })
+        await supervisor.changeAddress(addressB)
+        #expect(await eventually { last.withLock { $0?.phase == .connected && $0?.count == 2 } })
+        a.openGate()
+        await settle()
+        await clock.advance(by: .seconds(2), step: .milliseconds(250))
+        #expect(last.withLock { $0?.count } == 2)
+        #expect(last.withLock { $0?.address } == addressB)
+        #expect(!log.messages.contains("count 7"))
+        await supervisor.stop()
+    }
+}
+
+/// Spec `server-connection`, "Stream opens and closes at once": an answer that comes once the stream has ended never
+/// makes the attempt connected, even when the reader has not reached the end yet.
+@Suite struct StreamEndsFirstTests {
+    @Test func anAnswerAfterTheStreamEndedDoesNotConnect() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.endStreamsAtOpen(true)
+        await h.start()
+        await h.clock.advance(by: .seconds(1), step: .milliseconds(100))
+        #expect(h.transport.overviewRequests.count >= 1)
+        #expect(!h.messages.contains { $0.hasPrefix("state connected") })
+        #expect(h.last?.phase == .connecting)
+        h.transport.closeStreams()
+        await h.stop()
+    }
+
+    @Test func whileNotConnectedThreeAttemptsStayNotConnected() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.overrideStream(.fail)
+        await h.start()
+        await h.clock.advance(by: .seconds(11), step: .milliseconds(500))
+        #expect(h.last?.phase == .notConnected(.unreachable))
+        let before = h.messages.count
+        h.transport.overrideStream(nil)
+        h.transport.endStreamsAtOpen(true)
+        let streams = h.transport.requests.filter { $0.path == streamPath }.count
+        for attempt in 1...3 {
+            await h.supervisor.tryAgain()
+            #expect(
+                await eventually {
+                    h.transport.requests.filter { $0.path == streamPath }.count == streams + attempt
+                        && h.transport.overviewRequests.count >= attempt
+                })
+            await settle()
+            #expect(h.last?.phase == .notConnected(.unreachable))
+        }
+        #expect(h.transport.requests.filter { $0.path == streamPath }.count == streams + 3)
+        #expect(!h.messages.dropFirst(before).contains { $0.hasPrefix("state") })
+        h.transport.closeStreams()
+        await h.stop()
+    }
+
+    /// The same with a stream the reader sees end at once and an overview that answers at once.
+    @Test func streamAndAnswerAtOnce() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.overrideStream(.body(200, "text/event-stream", ""))
+        await h.start()
+        await h.clock.advance(by: .seconds(30), step: .milliseconds(500))
+        #expect(!h.messages.contains { $0.hasPrefix("state connected") })
         await h.stop()
     }
 }
@@ -357,6 +469,26 @@ private func connectedHarness(_ cards: [(id: String, lane: Lane, revision: Int)]
         }
         #expect(!h.messages.contains { $0.hasPrefix("stream-silent") })
         #expect(h.transport.requests.filter { $0.path == streamPath }.count == 1)
+        await h.stop()
+    }
+
+    /// The Mac slept: the clock jumps far past the check's own interval. That is left to the wake, not taken for
+    /// silence; silence is counted again from the jump.
+    @Test func aClockJumpIsNotSilence() async {
+        let h = await connectedHarness()
+        h.transport.sendPing()
+        await settle()
+        await h.clock.jump(by: .seconds(120))
+        await settle()
+        #expect(!h.messages.contains { $0.hasPrefix("stream-silent") })
+        #expect(h.transport.requests.filter { $0.path == streamPath }.count == 1)
+        // Without a wake, a stream that stays silent is still judged, 15 to 16 seconds after the jump.
+        let jumped = h.clock.now()
+        while !h.messages.contains("stream-silent \(address)") && h.clock.now() - jumped < .seconds(20) {
+            await h.clock.advance(by: .milliseconds(250))
+        }
+        let after = h.clock.now() - jumped
+        #expect(after >= .seconds(15) && after <= .seconds(16), "\(after)")
         await h.stop()
     }
 

@@ -108,14 +108,15 @@ private func connected(lastEvent: String?) -> ReadScheduler {
         #expect(reads == 2)
     }
 
-    /// Spec `waiting-cards`, "The interval waits for an open read".
+    /// Spec `waiting-cards`, "The interval waits for an open read": an interval falling due while a read is open
+    /// is dropped, since that read's answer restarts the 60 seconds.
     @Test func theIntervalWaitsForAnOpenRead() {
         var scheduler = connected(lastEvent: e1)
         #expect(scheduler.event(e2) == .event)
         #expect(scheduler.intervalElapsed() == nil)
         #expect(scheduler.isOpen)
-        #expect(scheduler.answered(lastEvent: e2) == .periodic)
         #expect(scheduler.answered(lastEvent: e2) == nil)
+        #expect(!scheduler.isOpen)
     }
 
     /// An interval and an event both waiting make one read, not two.

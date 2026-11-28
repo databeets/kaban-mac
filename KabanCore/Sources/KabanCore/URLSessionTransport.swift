@@ -48,7 +48,8 @@ public final class URLSessionTransport: HTTPTransport {
     public func openStream(_ request: URLRequest) async throws -> (HTTPHead, StreamBody) {
         let (chunks, continuation) = ByteChunks.makeStream()
         let waiting = WaitingBytes()
-        let delegate = StreamTaskDelegate(chunks: continuation, waiting: waiting)
+        let end = StreamEnd()
+        let delegate = StreamTaskDelegate(chunks: continuation, waiting: waiting, end: end)
         let task = streamSession.dataTask(with: request)
         task.delegate = delegate
         continuation.onTermination = { _ in task.cancel() }
@@ -57,7 +58,11 @@ public final class URLSessionTransport: HTTPTransport {
         } onCancel: {
             task.cancel()
         }
-        return (head, StreamBody(chunks: chunks, cancel: { task.cancel() }, taken: { waiting.take($0) }))
+        return (
+            head,
+            StreamBody(
+                chunks: chunks, cancel: { task.cancel() }, taken: { waiting.take($0) }, ended: { end.hasEnded })
+        )
     }
 
     static func head(_ response: URLResponse) -> HTTPHead {
@@ -73,6 +78,17 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest
     ) async -> URLRequest? {
         nil
+    }
+}
+
+/// Set once the stream's task has completed or failed.
+final class StreamEnd: Sendable {
+    private let ended = Mutex(false)
+
+    var hasEnded: Bool { ended.withLock { $0 } }
+
+    func set() {
+        ended.withLock { $0 = true }
     }
 }
 
@@ -114,11 +130,13 @@ final class StreamTaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
     private let lock = NSLock()
     private let chunks: ByteChunks.Continuation
     private let waiting: WaitingBytes
+    private let end: StreamEnd
     private var head: CheckedContinuation<HTTPHead, any Error>?
 
-    init(chunks: ByteChunks.Continuation, waiting: WaitingBytes) {
+    init(chunks: ByteChunks.Continuation, waiting: WaitingBytes, end: StreamEnd = StreamEnd()) {
         self.chunks = chunks
         self.waiting = waiting
+        self.end = end
     }
 
     func start(_ task: URLSessionDataTask) async throws -> HTTPHead {
@@ -146,6 +164,7 @@ final class StreamTaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard waiting.add(data.count, limit: StreamTaskDelegate.bufferLimit) else {
             // The blocks already waiting are still read; then the stream ends with this error.
+            end.set()
             chunks.finish(throwing: BufferFull())
             dataTask.cancel()
             return
@@ -155,6 +174,7 @@ final class StreamTaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         takeHead()?.resume(throwing: error ?? URLError(.badServerResponse))
+        end.set()
         if let error { chunks.finish(throwing: error) } else { chunks.finish() }
     }
 

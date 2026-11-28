@@ -24,20 +24,30 @@ public struct EventStream: Sendable {
     private let chunks: ByteChunks
     private let cancel: @Sendable () -> Void
     private let taken: @Sendable (Int) -> Void
+    private let ended: @Sendable () -> Bool
 
     /// `cancel` stops the transfer; it is called when the stream is given up on a line over the limit. `taken`
-    /// reports each chunk's size as it is taken, so the transport can bound the bytes still waiting.
+    /// reports each chunk's size as it is taken, so the transport can bound the bytes still waiting. `ended` says
+    /// whether the transport has already seen the stream end.
     init(
         chunks: ByteChunks, cancel: @escaping @Sendable () -> Void,
-        taken: @escaping @Sendable (Int) -> Void = { _ in }
+        taken: @escaping @Sendable (Int) -> Void = { _ in }, ended: @escaping @Sendable () -> Bool = { false }
     ) {
         self.chunks = chunks
         self.cancel = cancel
         self.taken = taken
+        self.ended = ended
     }
 
+    /// Whether the transport has seen the stream end, even if the reader has not reached the end yet. An answer
+    /// that arrives once this is true must not make the attempt connected (spec `server-connection`, "Stream opens
+    /// and closes at once").
+    public var hasEnded: Bool { ended() }
+
     /// Calls `onBytes` for every chunk taken, whatever it holds, and `onMessage` for every message the chunk
-    /// completes. Comment lines complete no message. Returns when the server ends the stream; throws when it fails,
+    /// completes. Comment lines complete no message. A message without a `data:` line is not delivered, as the SSE
+    /// standard says; so a `stream.ping` without data is not seen as a ping, and silence is judged only on servers
+    /// whose pings carry data. Returns when the server ends the stream; throws when it fails,
     /// and `StreamLineTooLong` when a line passes the limit.
     public func run(
         onMessage: (StreamMessage) async -> Void, onBytes: () async -> Void = {}

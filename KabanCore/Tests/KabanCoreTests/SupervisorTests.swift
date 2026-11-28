@@ -777,6 +777,7 @@ private func isBoardRequest(_ path: String) -> Bool {
             apply(failure, h.transport)
             await h.supervisor.tryAgain()
         }
+        let connectedBefore = h.messages.filter { $0.hasPrefix("state connected") }.count
         await settle()
         let begin = h.clock.now()
         var connectingSince: Duration?
@@ -794,6 +795,12 @@ private func isBoardRequest(_ path: String) -> Bool {
             }
         }
         #expect(longest <= .seconds(10.5), "\(start) \(failure): connecting for \(longest)")
+        if failure == .streamEndsAtOnce {
+            // An answer that comes once the stream has ended never connects (StreamEndsFirstTests).
+            #expect(
+                h.messages.filter { $0.hasPrefix("state connected") }.count == connectedBefore,
+                "\(start) \(failure) connected")
+        }
         #expect(h.last?.phase != .connecting, "\(start) \(failure) ends connecting")
         if start == .notConnected { #expect(!everConnecting, "\(start) \(failure) entered connecting") }
         _ = begin

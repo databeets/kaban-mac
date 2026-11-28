@@ -18,6 +18,9 @@ public actor ConnectionSupervisor {
     public static let silenceLimit: Duration = .seconds(15)
     /// How often the silence is judged.
     public static let silenceCheck: Duration = .seconds(1)
+    /// A gap between two silence checks longer than this is not silence but the clock jumping, as across a sleep
+    /// of the Mac: it is left to the wake, and the silence is counted again from then.
+    public static let clockJump: Duration = .seconds(5)
 
     public static func retryDelay(afterFailures failures: Int) -> Duration {
         failures < retryDelays.count ? retryDelays[failures] : steadyRetryDelay
@@ -61,6 +64,7 @@ public actor ConnectionSupervisor {
     private var intervalTimer: Task<Void, Never>?
     // The current attempt's stream: when its last byte arrived, and whether it has carried a ping.
     private var lastByte: Duration = .zero
+    private var lastSilenceCheck: Duration = .zero
     private var pingSeen = false
 
     public init(
@@ -199,6 +203,7 @@ public actor ConnectionSupervisor {
         streamOpen = true
         pingSeen = false
         lastByte = clock.now()
+        lastSilenceCheck = lastByte
         continuation.yield(scheduler.connect())
         let clock = clock
         do {
@@ -218,9 +223,9 @@ public actor ConnectionSupervisor {
                 group.addTask {
                     var connected = false
                     for await reason in readSignal {
-                        try await self.read(reason, client, current)
+                        try await self.read(reason, client, stream, current)
                         if !connected {
-                            try await self.markConnected(current)
+                            try await self.markConnected(stream, current)
                             connected = true
                         }
                     }
@@ -245,11 +250,16 @@ public actor ConnectionSupervisor {
     // MARK: Reads
 
     /// One overview read: logged, applied whole, published, and followed by the read the scheduler asks for.
-    private func read(_ reason: RereadReason, _ client: KabanClient, _ current: Int) async throws {
+    private func read(
+        _ reason: RereadReason, _ client: KabanClient, _ stream: EventStream, _ current: Int
+    ) async throws {
         guard current == generation else { throw CancellationError() }
         log.write(.reread(reason))
         let answer = try await client.overview()
         guard current == generation, !Task.isCancelled else { throw CancellationError() }
+        // When the stream's end and the answer are both there, the end comes first: the attempt is lost, and its
+        // answer is not applied.
+        guard streamOpen, !stream.hasEnded else { throw StreamEnded() }
         handle(store.apply(answer))
         publish()
         if let next = scheduler.answered(lastEvent: answer.lastEvent) { reads?.yield(next) }
@@ -293,6 +303,14 @@ public actor ConnectionSupervisor {
     /// `server-connection`, "Silent stream"). A stream that never carried one is not judged.
     private func checkSilence(_ current: Int) throws {
         guard current == generation else { throw CancellationError() }
+        let now = clock.now()
+        defer { lastSilenceCheck = now }
+        if now - lastSilenceCheck > ConnectionSupervisor.clockJump {
+            // Far more time passed than the check's own interval: the Mac slept. The wake reconnects; until it
+            // does (or if it never comes), the silence counts from now.
+            lastByte = now
+            return
+        }
         if pingSeen && clock.now() - lastByte >= ConnectionSupervisor.silenceLimit { throw StreamSilent() }
     }
 
@@ -346,8 +364,9 @@ public actor ConnectionSupervisor {
     }
 
     /// Connected only if the stream is still open once the full read has completed.
-    private func markConnected(_ current: Int) throws {
-        guard current == generation, streamOpen, !Task.isCancelled else { throw StreamEnded() }
+    /// Connected only if the stream has not ended, as far as the transport knows, once the first read is applied.
+    private func markConnected(_ stream: EventStream, _ current: Int) throws {
+        guard current == generation, streamOpen, !stream.hasEnded, !Task.isCancelled else { throw StreamEnded() }
         failures = 0
         outageTimer?.cancel()
         outageTimer = nil

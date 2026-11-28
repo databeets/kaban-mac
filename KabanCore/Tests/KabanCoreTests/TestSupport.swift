@@ -78,6 +78,19 @@ final class ManualClock: KabanClock {
         await settle()
     }
 
+    /// Moves time forward at once, as across a sleep of the Mac: every sleeper due by then wakes at the new time,
+    /// not at its own deadline.
+    func jump(by duration: Duration) async {
+        let due: [Sleeper] = state.withLock { s in
+            s.now += duration
+            let ready = s.sleepers.filter { $0.deadline <= s.now }
+            s.sleepers.removeAll { $0.deadline <= s.now }
+            return ready
+        }
+        for sleeper in due { sleeper.continuation.resume() }
+        await settle()
+    }
+
     /// Advances in small steps, so that work started by woken tasks gets its own timers in order.
     func advance(by duration: Duration, step: Duration) async {
         var left = duration
@@ -177,6 +190,9 @@ final class FakeTransport: HTTPTransport {
         var gateWaiters: [CheckedContinuation<Void, Never>] = []
         var openReads = 0
         var mostOpenReads = 0
+        /// Streams whose end the transport has seen, whether or not the reader has reached it.
+        var endedStreams: Set<Int> = []
+        var endStreamsAtOpen = false
         var answerWhenSent = false
     }
 
@@ -309,6 +325,7 @@ final class FakeTransport: HTTPTransport {
     func closeStreams() {
         let streams = state.withLock { s -> [ByteChunks.Continuation] in
             let all = Array(s.streams.values)
+            s.endedStreams.formUnion(s.streams.keys)
             s.streams = [:]
             return all
         }
@@ -320,6 +337,12 @@ final class FakeTransport: HTTPTransport {
     /// Answers this path (with its query) so, or as the data says when `nil`.
     func override(_ path: String, _ answer: Answer?) {
         state.withLock { $0.overrides[path] = answer }
+    }
+
+    /// From now on every stream is closed by the server right after its headers, and the transport knows it, but
+    /// the reader does not get to the end until the test closes the streams: the close is there, not yet read.
+    func endStreamsAtOpen(_ on: Bool) {
+        state.withLock { $0.endStreamsAtOpen = on }
     }
 
     func overrideStream(_ answer: Answer?) {
@@ -473,13 +496,19 @@ final class FakeTransport: HTTPTransport {
             let (chunks, continuation) = ByteChunks.makeStream()
             continuation.yield(Array(data))
             continuation.finish()
-            return (head, StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in }))
+            return (
+                head, StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in }, ended: { true })
+            )
         }
         let (chunks, continuation) = ByteChunks.makeStream()
         let id = state.withLock { s -> Int in
             s.nextStream += 1
             s.streams[s.nextStream] = continuation
+            if s.endStreamsAtOpen { s.endedStreams.insert(s.nextStream) }
             return s.nextStream
+        }
+        let ended: @Sendable () -> Bool = { [weak self] in
+            self?.state.withLock { $0.endedStreams.contains(id) } ?? true
         }
         continuation.onTermination = { [weak self] _ in
             self?.state.withLock { _ = $0.streams.removeValue(forKey: id) }
@@ -487,7 +516,7 @@ final class FakeTransport: HTTPTransport {
         // Cancelling closes the stream, as the real transport's cancelled task does.
         return (
             HTTPHead(status: 200, contentType: "text/event-stream; charset=utf-8"),
-            StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in })
+            StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in }, ended: ended)
         )
     }
 }

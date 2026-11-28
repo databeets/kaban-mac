@@ -26,13 +26,18 @@ public struct StreamBody: Sendable {
     public let cancel: @Sendable () -> Void
     /// Tells the transport how many bytes the reader has taken, so that it can bound what waits to be read.
     public let taken: @Sendable (Int) -> Void
+    /// Whether the transport has seen the stream end (the server closed it, or it failed), even while chunks before
+    /// the end still wait to be read.
+    public let ended: @Sendable () -> Bool
 
     public init(
-        chunks: ByteChunks, cancel: @escaping @Sendable () -> Void, taken: @escaping @Sendable (Int) -> Void
+        chunks: ByteChunks, cancel: @escaping @Sendable () -> Void, taken: @escaping @Sendable (Int) -> Void,
+        ended: @escaping @Sendable () -> Bool = { false }
     ) {
         self.chunks = chunks
         self.cancel = cancel
         self.taken = taken
+        self.ended = ended
     }
 }
 
@@ -158,7 +163,7 @@ public struct KabanClient: Sendable {
         guard head.mediaType == "text/event-stream" else {
             throw .notKaban("stream content type is \(head.contentType ?? "missing")")
         }
-        return EventStream(chunks: body.chunks, cancel: body.cancel, taken: body.taken)
+        return EventStream(chunks: body.chunks, cancel: body.cancel, taken: body.taken, ended: body.ended)
     }
 
     static func check(_ head: HTTPHead) throws(ClientError) {

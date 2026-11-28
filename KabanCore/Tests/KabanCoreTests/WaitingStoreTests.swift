@@ -180,7 +180,10 @@ private func liveStore(_ entries: [OverviewEntry] = []) -> WaitingStore {
             entry("alpha", "task-0008", .needsInput), entry("alpha", "task-0007", .approve),
             entry("docs", "doc-0001", .awaitingDecision, questions: ["c1"]),
         ])
-        #expect(store.askingCards == [ref("alpha", "task-0008"), ref("docs", "doc-0001")])
+        var snapshot = ConnectionSnapshot.initial(address: .standard)
+        snapshot.waiting = store.waitingCards
+        snapshot.hasRead = true
+        #expect(snapshot.askingCards == [ref("alpha", "task-0008"), ref("docs", "doc-0001")])
     }
 
     /// Spec `question-banners`, "Answered", "Question answered in a gate lane".

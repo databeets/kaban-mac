@@ -95,9 +95,4 @@ public struct WaitingStore: Sendable {
         asks = next
         return decisions
     }
-
-    /// The cards the latest answer lists as asking, for the sweep of leftover banners at launch.
-    public var askingCards: Set<CardRef> {
-        Set(waitingCards.filter(\.asks).map(\.ref))
-    }
 }

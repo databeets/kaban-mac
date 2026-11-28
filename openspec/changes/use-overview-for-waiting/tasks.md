@@ -4,7 +4,7 @@ Start only after the server's `add-overview`, `add-runs`, `add-card-comments`, `
 
 ## 1. Before building
 
-- [x] 1.1 Re-read the archived specs `waiting-cards`, `server-connection`, `question-banners`, `dock-badge`, `menu-bar-item`, `board-window`, `app-settings` and `activity-log` under `openspec/specs/`, and the server's archived `overview`, `card-events` (with the ping) and `card-comments` specs; verify every MODIFIED requirement here still matches its archived text apart from this change's own edits, and that the overview entry has exactly `card`, `board_name`, `lane_name`, `lane_entered` and `reasons`, noting any difference in this change before going on
+- [x] 1.1 Re-read the archived specs `waiting-cards`, `server-connection`, `question-banners`, `dock-badge`, `menu-bar-item`, `board-window`, `app-settings` and `activity-log` under `openspec/specs/`, and the server's archived `overview`, `card-events` (with the ping) and `card-comments` specs; verify every MODIFIED requirement here still matches its archived text apart from this change's own edits, and that the overview entry has exactly `card`, `board_name`, `lane_name`, `lane_entered` and `reasons`, noting any difference in this change before going on (done against the unarchived specs of `add-waiting-badge-and-board-window` in this repo; the server's specs are not in this repo, so the entry's keys were taken from this change's specs)
 - [x] 1.2 Run the quality gate on the unchanged repo; verify it exits 0, so later failures belong to this change
 
 ## 2. Core: stream messages and the overview

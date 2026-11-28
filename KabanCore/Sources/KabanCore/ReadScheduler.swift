@@ -11,8 +11,6 @@ import Foundation
 public struct ReadScheduler: Sendable {
     /// An overview request is open.
     public private(set) var isOpen = false
-    /// The interval fell due while a request was open.
-    private var periodicWanted = false
     /// The applied answer's `last_event`: `.none` before the first answer, `.some(nil)` for `null`.
     private var lastEvent: String?? = .none
     /// The newest event id received while the current request is open.
@@ -41,19 +39,16 @@ public struct ReadScheduler: Sendable {
     public mutating func answered(lastEvent answered: String?) -> RereadReason? {
         lastEvent = .some(answered)
         let eventWanted = newestSeen.map { callsForRead($0) } ?? false
-        let wanted: RereadReason? = eventWanted ? .event : (periodicWanted ? .periodic : nil)
         newestSeen = nil
-        periodicWanted = false
-        isOpen = wanted != nil
-        return wanted
+        isOpen = eventWanted
+        return eventWanted ? .event : nil
     }
 
-    /// The 60 seconds since the last answered read have passed: `.periodic` now, or after the open request.
+    /// The 60 seconds since the last answered read have passed: `.periodic` now, or `nil` while a request is open,
+    /// whose answer restarts the 60 seconds (spec `waiting-cards`, "Periodic re-read": every answered read restarts
+    /// them).
     public mutating func intervalElapsed() -> RereadReason? {
-        guard !isOpen else {
-            periodicWanted = true
-            return nil
-        }
+        guard !isOpen else { return nil }
         isOpen = true
         return .periodic
     }
