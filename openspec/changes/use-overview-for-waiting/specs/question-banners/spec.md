@@ -198,7 +198,7 @@ Check: automated through the log; Notification Centre itself is manual.
 - **THEN** a log entry `withdrawn-summary` is written after the fourth move, and not before it
 
 ### Requirement: Banners cleared on an address change
-When the server address is changed, the app SHALL remove every banner it has posted, logging `withdrawn-all`, before connecting to the new address. It SHALL then start no post for a card of the old server, even one whose read is still open or that waits in its one-second batch; a post handed to the system before the change and accepted after it SHALL be withdrawn at once (`posted`, then `withdrawn`).
+When the server address is changed, the app SHALL remove every banner it has posted, logging `withdrawn-all`, before connecting to the new address. It SHALL then start no post for a card of the old server, even one whose read is open or that waits in its batch; a post handed to the system before the change and accepted after it SHALL be withdrawn at once (`posted`, then `withdrawn`).
 
 Check: automated through the log; Notification Centre is manual; the race has no scenario (sub-second).
 

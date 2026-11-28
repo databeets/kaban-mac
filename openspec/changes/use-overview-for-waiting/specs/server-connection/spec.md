@@ -113,7 +113,7 @@ Check: manual, since a check cannot put the Mac to sleep; a person sleeps and wa
 - **THEN** within 5 seconds of waking the stand-in receives a new stream request, and the status line reads `Not connected: <address> is not a Kaban server` throughout, never `Connecting`
 
 ### Requirement: Something other than Kaban at the address
-When something answers at the address but not as Kaban does (a status other than 200, 421, 403, a server error from 500 to 599, or a 404 to the overview request after the stream opened; a redirect; a stream without `Content-Type: text/event-stream`; an answer that is not what "What an overview answer must hold" requires), the app SHALL report at once that the address is not a Kaban server, and keep retrying. A 421 or 403 SHALL be reported as the server refusing the address.
+When something answers at the address but not as Kaban does (any status but 200, 421, 403, 5xx, or a 404 to the overview after the stream opened; a redirect; a stream without `Content-Type: text/event-stream`; an answer "What an overview answer must hold" refuses), the app SHALL report at once that the address is not a Kaban server, and keep retrying. A 421 or 403 SHALL be reported as the server refusing the address.
 
 Check: automated, with the stand-in answering wrongly, and the status line.
 
@@ -148,7 +148,7 @@ Check: automated, with the stand-in sending messages of each kind.
 - **THEN** the status line shows 1 waiting and the log has no new `state` entry
 
 ### Requirement: No stuck connecting
-The app SHALL be connecting only during the 10 seconds after a launch, an address change or a loss while connected. An attempt made while not connected SHALL leave the app not connected unless it succeeds; if it fails, even after its stream opened, the reason SHALL be that failure's within 2 seconds, logged when it changes. When the stream's end and the overview's answer arrive together, the stream's end SHALL be handled first.
+The app SHALL be connecting only during the 10 seconds after a launch, an address change or a loss while connected. An attempt made while not connected SHALL leave it not connected unless it succeeds; if it fails, even after its stream opened, the reason SHALL be that failure's within 2 seconds, logged when it changes. A stream's end arriving with an overview answer SHALL be handled first.
 
 Check: automated, with the stand-in, the status line and `connection` log entries.
 
@@ -156,6 +156,11 @@ Check: automated, with the stand-in, the status line and `connection` log entrie
 - **GIVEN** the app is not connected with reason `unreachable`, and the stand-in now answers the stream normally but the overview request with 200 and `text/html`
 - **WHEN** the next attempt opens the stream
 - **THEN** within 2 seconds of that answer the log has `state not-connected <address> not-kaban`, no `state connecting` entry is written, and the stand-in keeps receiving attempts on the retry schedule, every 10 seconds counted from each answer
+
+#### Scenario: Board list fails after the stream opens
+- **GIVEN** the app is not connected with reason `unreachable`, and the stand-in now answers the stream and the overview normally and `GET /api/v1/boards` with 404 and a JSON `error` body
+- **WHEN** the next attempt opens the stream
+- **THEN** within 2 seconds of the overview's answer the log has `state connected <address>`, no `state connecting` entry is written, and the stand-in receives no `GET /api/v1/boards`, since the app no longer reads the board list
 
 #### Scenario: Stream opens and closes at once
 - **GIVEN** the app is not connected, and the stand-in now, on every attempt, sends the stream's response headers and closes that connection immediately, and holds every overview request for 2 seconds before answering it normally
@@ -172,6 +177,11 @@ Check: automated, with two stand-ins.
 - **GIVEN** stand-in A, at the app's address, answers the stream normally and the overview request with 302 and `Location: http://127.0.0.1:<B>/api/v1/overview?group=waiting-on-me&limit=500`, where stand-in B listens
 - **WHEN** the app connects
 - **THEN** stand-in B receives no request and the status line reads `Not connected: <address> is not a Kaban server`
+
+#### Scenario: Redirected board list
+- **GIVEN** stand-in A, at the app's address, answers the stream and the overview normally and `GET /api/v1/boards` with 302 and `Location: http://127.0.0.1:<B>/api/v1/boards`, where stand-in B listens
+- **WHEN** the app connects
+- **THEN** stand-in B receives no request, A receives no `GET /api/v1/boards`, and the status line reads `Connected to <address>`
 
 #### Scenario: Redirected page check
 - **GIVEN** the app is connected to stand-in A, which answers `GET /` with 302 to stand-in B

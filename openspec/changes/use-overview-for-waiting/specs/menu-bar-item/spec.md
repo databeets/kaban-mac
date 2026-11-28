@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Menu contents
-The item's menu SHALL hold, in order: a heading `N waiting for you` or `Nothing waiting`; up to ten waiting cards in the order of the `waiting-cards` spec, each one line: `<id>  <title>`, a space, an em dash (U+2014 EM DASH), a space, then `<board name> · <lane name>`; `and N more` when the count is above ten, N being the count less ten; the connection state, with `Try again` while not connected; `Open Board`; `Settings…`; `Quit Kaban`.
+The item's menu SHALL hold, in order: a heading `N waiting for you` or `Nothing waiting`; up to ten waiting cards in the order of the `waiting-cards` spec, each one line: `<id>  <title>`, an em dash (U+2014) between spaces, then `<board name> · <lane name>`; `and N more` when the count is above ten, N being the count less ten; the connection state, with `Try again` while not connected; `Open Board`; `Settings…`; `Quit Kaban`.
 
 Check: automated, by reading the open menu's items in UI tests.
 
@@ -28,7 +28,7 @@ Check: automated, by reading the open menu's items in UI tests.
 - **THEN** the heading is `Not connected`, the menu has no card entries, it shows `Not connected: the Kaban server at <address> is too old for this app` with a `Try again` entry, and the item's accessible name is `Kaban, not connected`
 
 ### Requirement: A waiting card is read out with its board
-The accessible text of each waiting-card entry in the item's menu (its title, label or value, as assistive software reads the entry) SHALL hold the card's id, its title, its board's name and its lane's name, so that a person using VoiceOver hears the board and the lane with the card. A board or lane name shown only as a second visual line that accessibility does not report, as a heading above the entries or as a tooltip SHALL NOT count.
+The accessible text of each waiting-card entry in the item's menu (its title, label or value, as assistive software reads the entry) SHALL hold the card's id, title, board's name and lane's name, so that a person using VoiceOver hears where the card waits. A name shown only as a second visual line that accessibility does not report, a heading above the entries or a tooltip SHALL NOT count.
 
 Check: automated, by reading the accessible text of the open menu's entries in UI tests.
 

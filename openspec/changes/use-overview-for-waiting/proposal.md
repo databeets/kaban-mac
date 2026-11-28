@@ -29,14 +29,14 @@ None.
 
 ### Modified Capabilities
 
-These are the capabilities of `add-waiting-badge-and-board-window`, which is not archived yet. Every delta here is written against its specs as they will stand once it is archived; this change must be archived after it.
+These are the capabilities of `add-waiting-badge-and-board-window`, now archived as standing specs under `openspec/specs/`; every delta here is checked against them. Where a standing scenario no longer fits (it named the board list, card lists or moves read from events), it is carried under its own name with its content changed, since a modified requirement must keep every scenario of the one it replaces.
 
 - `waiting-cards`: modified "What waiting means", "Full read on connecting", "Following moves", "Events during a read", "Re-reading after a reconnect", "Periodic re-read" and "What the app knows about a waiting card"; removed "Revisions never go backwards between events" and "Cards and boards the app has not seen"; added "Which events call for a read", "Messages without an id call for no read", "One read at a time", "Bursts of events", "What the app reads from an answer", "Open questions may be absent" and "Answers that list fewer cards than they count".
 - `server-connection`: modified "One server address", "Read-only requests", "Stream before reading", "Connected state", "Losing the connection", "Retry timing", "Reconnect after waking", "Something other than Kaban at the address", "Reading the stream", "No stuck connecting" and "No redirects"; added "What an overview answer must hold", "What an overview entry must hold", "Server without the overview" and "Silent stream".
 - `question-banners`: modified "Banner for a new question", "No banner for what is already known", "Questions that arrived during an outage", "Many questions at once", "Banner removed when the question is answered", "Leftover banners at launch", "Summary banner withdrawn" and "Banners cleared on an address change"; added "What a question is".
 - `dock-badge`: modified "Dock icon while not connected" (the too-old server).
 - `menu-bar-item`: modified "Menu contents" (the lane's name in each entry's one line, the true count in `and N more`, the too-old server) and "A waiting card is read out with its board" (the accessible text also holds the lane's name).
-- `board-window`: modified "Waiting list in the explanation" (lane names, cards of two workflows, each list item's accessible text holding id, title, board and lane).
+- `board-window`: modified "Waiting list in the explanation" (lane names, cards of two workflows); added "A listed card is read out with its board and lane" (each list item's accessible text holds id, title, board and lane).
 - `app-settings`: modified "Status line" (the too-old reason).
 - `activity-log`: modified "Connection entries" and "Waiting entries".
 
