@@ -138,7 +138,7 @@ Check: automated, by moving cards on the stand-in while the stream is down.
 - **THEN** after the reconnect the log has `reread connect` and the status line shows 3 waiting
 
 ### Requirement: Periodic re-read
-While connected, the app SHALL make a full read 60 seconds after the last read was answered, logged `reread periodic`, so that the count corrects itself even if an event is lost. Every answered read, whatever started it, SHALL restart the 60 seconds.
+While connected, the app SHALL make a full read 60 seconds after the last read was answered, logged `reread periodic`, so that the count corrects itself even if an event is lost. Every answered read, whatever started it, SHALL restart the 60 seconds. When the 60 seconds fall due while a read is open, the periodic read SHALL be dropped, not kept waiting: the open read restarts the 60 seconds when it is answered.
 
 Check: automated, with the stand-in changing its overview without an event; slow (about one to three minutes).
 
@@ -151,6 +151,11 @@ Check: automated, with the stand-in changing its overview without an event; slow
 - **GIVEN** the app is connected
 - **WHEN** the stand-in sends an event every 30 seconds for 3 minutes, each calling for a read
 - **THEN** no `reread periodic` entry is written in those 3 minutes
+
+#### Scenario: The interval falls due during a read
+- **GIVEN** the app is connected, its last read was answered 50 seconds ago, and the stand-in will hold its answer to the next overview request for 15 seconds
+- **WHEN** an event calls for a read, so that the 60 seconds fall due while that request is open, and the stand-in then sends no event
+- **THEN** after the stand-in has answered, it receives no overview request until 60 seconds after that answer, receives one between 60 and 61 seconds after it, and the log has no `reread periodic` entry before that one
 
 ### Requirement: What the app knows about a waiting card
 For each listed waiting card the app SHALL hold its id, board key, title, lane, its board's name (`board_name`), the lane's name (`lane_name`), and whether it asks for an answer (spec `question-banners`). It SHALL list the cards that ask first and then the others, each in the order of the answer.
@@ -225,7 +230,7 @@ Check: automated, by the stand-in's recorded overview requests after the message
 - **THEN** the stand-in receives no overview request within 3 seconds
 
 ### Requirement: One read at a time
-The app SHALL have at most one overview request open at any moment, whatever started it: connecting, an event or the interval. A read wanted while one is open SHALL wait for it, and at most one read SHALL wait. A lost connection, `Try again`, a wake and an address change SHALL end the open read before the next attempt sends its own.
+The app SHALL have at most one overview request open at any moment, whatever started it. A read wanted for an event while one is open SHALL wait for it, and at most one SHALL wait; a periodic read never waits ("Periodic re-read"). A lost connection, `Try again`, a wake and an address change SHALL end the open read before the next attempt sends its own.
 
 Check: automated, by the times of the overview requests the stand-in receives and answers.
 
@@ -234,7 +239,7 @@ Check: automated, by the times of the overview requests the stand-in receives an
 - **WHEN** the stand-in sends 20 events, 100 milliseconds apart, each calling for a read
 - **THEN** every overview request the stand-in receives arrives after it sent its answer to the one before, and from the first event to 3 seconds after the last it receives at most 4 overview requests
 
-#### Scenario: The interval waits for an open read
+#### Scenario: The interval adds no read during an open read
 - **GIVEN** the app is connected, its last read was answered 59 seconds ago, and the stand-in will answer the next overview request after 5 seconds
 - **WHEN** an event calls for a read just then
 - **THEN** the stand-in receives no second overview request while the first is open

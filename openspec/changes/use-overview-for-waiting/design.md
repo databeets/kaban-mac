@@ -59,17 +59,16 @@ A value type in `KabanCore/Sources/KabanCore/ReadScheduler.swift`, pure, with no
 
 ```
 state:  open: Bool            an overview request is open
-        wanted: Bool          a read waits for the open one
         lastEvent: String??   the applied answer's last_event (.none before the first answer)
         newestSeen: String?   the newest event id received while a request is open
 
 event(id) -> Action           .read when not open and the id calls for a read; otherwise records it
-answered(lastEvent) -> Action .read when wanted, or newestSeen sorts after lastEvent (or lastEvent is null)
+answered(lastEvent) -> Action .read when newestSeen sorts after lastEvent (or lastEvent is null)
 failed()                      the attempt is over; the supervisor discards the scheduler with the attempt
-intervalElapsed() -> Action   .read when not open; otherwise sets wanted
+intervalElapsed() -> Action   .read when not open; otherwise nothing: the periodic read is dropped
 ```
 
-"Calls for a read" is spec `waiting-cards`, "Which events call for a read": own id, sorting after `lastEvent`, or `lastEvent` `null`. While a request is open, an event only updates `newestSeen` (it cannot be compared with an answer not yet received); when the answer arrives, one more read follows if `newestSeen` sorts after the answer's `last_event` or that is `null` ("Events during a read"), and none otherwise. `wanted` carries the interval's read when it falls due while a request is open. So at most one request is open and at most one waits, whatever the number of events: that is "One read at a time" and "Bursts of events" in one place.
+"Calls for a read" is spec `waiting-cards`, "Which events call for a read": own id, sorting after `lastEvent`, or `lastEvent` `null`. While a request is open, an event only updates `newestSeen` (it cannot be compared with an answer not yet received); when the answer arrives, one more read follows if `newestSeen` sorts after the answer's `last_event` or that is `null` ("Events during a read"), and none otherwise. When the 60 seconds fall due while a request is open, the periodic read is dropped, not kept waiting: the open request's answer restarts the timer (decision 4), so the next periodic read comes 60 seconds after that answer (spec `waiting-cards`, "Periodic re-read", as decided after the code review). Only a read wanted because of an event waits. So at most one request is open and at most one waits, whatever the number of events: that is "One read at a time" and "Bursts of events" in one place.
 
 The supervisor owns one scheduler per attempt, created when the stream's headers arrive, so a reconnect, `Try again`, a wake or an address change, which already cancel the attempt's task group and bump `generation`, end the open read and its scheduler together. The connect read is the scheduler's first `.read`.
 
@@ -88,6 +87,8 @@ task group:
                    apply to WaitingStore; publish; act on scheduler.answered(last_event)
                    restart the 60-second timer
                  after the connect read: markConnected (unchanged)
+                 the stream task's end is handled before an answer that is ready at the same time
+                 (checked again before applying an answer and before markConnected)
   timer task:    sleep 60 s from the last answered read; act on scheduler.intervalElapsed()
   silence task:  every 1 s: if pingSeen and now - lastByte >= 15 s: throw StreamSilent
 ```
@@ -109,7 +110,7 @@ The reader task waits on an `AsyncStream<Void>` with `bufferingPolicy: .bufferin
 **Asks and banner decisions** (spec `question-banners`, "What a question is" and the modified requirements):
 
 - An entry asks when `card.lane == "needs-input"` or `open_questions` is not empty. Its ask key is `(CardRef, lane_revision)`.
-- `.baseline`: `asks` becomes exactly the answer's asks; no decision. The launch's leftover-banner sweep (decision 11 of the first change) runs after it with the set of asking cards, by card only.
+- `.baseline`: the first overview read answered after a launch or an address change. `asks` becomes exactly the answer's asks; no decision. After a launch, the leftover-banner sweep (decision 11 of the first change) runs on this answer (spec `question-banners`, "Leftover banners at launch"): it withdraws every leftover summary, and every leftover card banner whose card the answer lists without asking or, when the answer is complete, does not list. Each other leftover card (listed as asking, or unlisted by a cut answer) is added to `asks` by card with an unknown `lane_revision`, matching any `lane_revision` once, so it is not posted again and the usual withdrawal rules end it later. A card the cut answer left out and that asks gets a banner when a later answer lists it (the known limit of spec `question-banners`, "No banner for what is already known").
 - `.live` and `.afterOutage`: for every asking entry whose key is not in `asks` → `post` (and, if `asks` held that card under a lower `lane_revision`, `withdraw` first); for every key in `asks` whose card is listed but no longer asks, or is listed under another `lane_revision` → `withdraw`; for every key whose card is not listed → `withdraw` only when the answer is complete. Then `asks` is the new set (keeping unlisted cards of a cut answer).
 - `.afterOutage` is the same comparison against the `asks` held at the loss, which is what the first change's `beforeOutage` did by revision. The store keeps `asks` through the outage untouched (no read changes it), so nothing extra is stored.
 - On an address change, `reset()` empties everything, as today.
@@ -210,6 +211,8 @@ The builder must not build these:
 - [A server that answers slower than half a second breaks the 2-second bound] → the count is late but never wrong; the server's own spec bounds the overview at one second for 2,000 cards.
 - [The silence rule closes a healthy stream on a server whose pings stall for 15 seconds] → a needless reconnect costs one read; the server sends pings every 5 seconds, three in the window.
 - [Checks of the first change that relied on card-list reads, `reread new-board` or the five-minute read fail] → listed in the proposal's Impact for the verifier.
+
+- [A real server delivers the overview's answer before the stream's end, both within milliseconds, so the app sees the answer first] → the spec has the stream's end handled first only when both have arrived; if the answer is applied before the end is seen, an attempt made while not connected logs `state connected <address>`, then at once `state connecting <address>` (a loss while connected), and the 10-second rule then leads to `state not-connected <address> unreachable` if the server keeps failing. The scenario "Stream opens and closes at once" holds the answer 2 seconds, so a check never sees this; on a real server it is a harmless short connection in the log.
 
 ## Migration Plan
 
