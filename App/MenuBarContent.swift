@@ -10,11 +10,9 @@ struct MenuBarContent: View {
         let snapshot = model.snapshot
         Text(snapshot.menuHeading)
         ForEach(snapshot.listedCards.prefix(10), id: \.ref) { card in
-            Button {
+            // One plain title, which becomes the menu item's own title and so its accessible text.
+            Button(Texts.menuEntry(card)) {
                 model.showBoard(card.ref.board)
-            } label: {
-                Text(Texts.cardLine(card))
-                Text(card.boardName)
             }
         }
         if snapshot.listedCards.count > 10 {

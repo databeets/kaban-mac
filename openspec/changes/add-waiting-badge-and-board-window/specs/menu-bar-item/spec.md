@@ -51,6 +51,17 @@ Check: automated, by reading the open menu's items in UI tests.
 - **WHEN** the owner opens the item's menu
 - **THEN** it shows the connection state `Not connected` with a `Try again` entry, and choosing `Try again` brings a new stream request to the server address within 1 second
 
+
+### Requirement: A waiting card is read out with its board
+The accessible text of each waiting-card entry in the item's menu (its title, label or value, as assistive software reads the entry) SHALL hold the card's id, its title and its board's name, so that a person using VoiceOver hears the board with the card. A board name shown only as a second visual line that accessibility does not report, as a heading above the entries or as a tooltip SHALL NOT count.
+
+Check: automated, by reading the accessible text of the open menu's entries in UI tests.
+
+#### Scenario: Entry names its board
+- **GIVEN** the menu bar item is on and the app is connected with one waiting card, `task-0002` titled `Title two` on the board named `Alpha`
+- **WHEN** the owner opens the item's menu
+- **THEN** the accessible text of that card's entry contains `task-0002`, `Title two` and `Alpha`
+
 ### Requirement: Last known cards while not connected
 While not connected, the menu SHALL keep the last known waiting cards, under the heading `Last known: N waiting (not connected)` in place of `N waiting for you`, and their entries SHALL still open their boards. Before the first successful full read since launch or an address change, the heading SHALL be `Not connected` with no card entries.
 

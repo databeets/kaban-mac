@@ -41,6 +41,7 @@ Start only after the Kaban server's first slice (`add-card-store-and-move-events
 - [ ] 4.6 Add `Notifier.swift` (design decision 11): permission after the first connection, posting, the summary, withdrawal, skips, foreground presentation, click handling, and the permission line with `Open System Settings`; verify against a local Kaban server **(person, for the prompt and the clicks)** that moving a card to `needs-input` shows a banner with the board name and the card's id and title, that moving it out removes it, that clicking opens `/boards/<key>`, and that with notifications refused the Dock shows no badge, the white or black icon still follows the connection, and settings show `Banners are not allowed in System Settings` and `Dock badges are turned off for Kaban in System Settings`
 - [ ] 4.7 Set the accessibility identifiers listed in design decision 15 on every element named there; verify with Accessibility Inspector that each is present in its state
 - [x] 4.8 Add a "Using the app" section to `README.md` (start the server, install, settings, what the badge counts, banners, the menu bar item, the board window before and after the web app is served, the overrides); verify the documented steps work as written
+- [x] 4.9 Put the board's name into each waiting card's menu entry title, `<id>  <title> — <board name>`, so the entry's accessible text holds id, title and board (spec `menu-bar-item`, "A waiting card is read out with its board"); verify a unit test over `Texts.menuEntry`
 
 ## 5. Icon and marks
 

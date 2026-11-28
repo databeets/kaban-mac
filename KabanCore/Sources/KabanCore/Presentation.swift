@@ -149,6 +149,13 @@ public enum Texts {
         return card.ref.card
     }
 
+    /// A waiting card's entry in the menu bar item's menu: `<id>  <title> — <board name>`.
+    /// The board's name is part of the entry's own title, so the menu item's accessible title
+    /// holds it (spec `menu-bar-item`, "A waiting card is read out with its board").
+    public static func menuEntry(_ card: WaitingCard) -> String {
+        "\(cardLine(card)) \u{2014} \(card.boardName)"
+    }
+
     public static let bannerTitle = "Needs your answer"
 
     public static func bannerBody(_ card: WaitingCard) -> String {

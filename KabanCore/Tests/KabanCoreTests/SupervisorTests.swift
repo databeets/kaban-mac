@@ -1129,4 +1129,17 @@ private let boardsPath = "/api/v1/boards"
         #expect(Texts.cardLine(card) == "task-0007  Pick a database")
         #expect(Texts.summaryTitle(4) == "4 cards need your answer")
     }
+
+    @Test func menuEntryNamesItsBoard() {
+        let card = WaitingCard(
+            ref: CardRef(board: "alpha", card: "task-0002"), boardName: "Alpha", lane: .needsInput,
+            title: "Title two")
+        let entry = Texts.menuEntry(card)
+        #expect(entry == "task-0002  Title two \u{2014} Alpha")
+        #expect(entry.hasPrefix(Texts.cardLine(card)))
+        #expect(entry.contains("task-0002") && entry.contains("Title two") && entry.contains("Alpha"))
+        let untitled = WaitingCard(
+            ref: CardRef(board: "beta", card: "task-0010"), boardName: "Beta project", lane: .verify, title: nil)
+        #expect(Texts.menuEntry(untitled) == "task-0010 \u{2014} Beta project")
+    }
 }
