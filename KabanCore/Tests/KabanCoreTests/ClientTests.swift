@@ -14,44 +14,74 @@ import Testing
         let transport = FakeTransport(clock: clock)
         transport.setBoards([("alpha", "Alpha")])
         let client = client(transport, address: "http://localhost:4999")
-        _ = try await client.boards()
-        _ = try await client.cards(board: "alpha")
+        _ = try await client.overview()
         _ = await client.checkWebApp()
         _ = try await client.openEventStream()
         let requests = transport.requests
-        #expect(requests.map(\.path) == ["/api/v1/boards", "/api/v1/boards/alpha/cards", "/", "/api/v1/events/stream"])
+        #expect(requests.map(\.path) == [overviewTarget, "/", "/api/v1/events/stream"])
+        #expect(
+            requests[0].request.url?.absoluteString
+                == "http://localhost:4999/api/v1/overview?group=waiting-on-me&limit=500")
         for recorded in requests {
             let request = recorded.request
             #expect(request.httpMethod == "GET")
             #expect(request.httpBody == nil)
             #expect(request.httpBodyStream == nil)
             #expect(request.value(forHTTPHeaderField: "Origin") == nil)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
             #expect(request.url?.host == "localhost")
             #expect(request.url?.port == 4999)
-            #expect(request.url?.query == nil)
         }
-        #expect(requests[3].request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+        #expect(requests[1].request.url?.query == nil)
+        #expect(requests[2].request.url?.query == nil)
+        #expect(requests[2].request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+    }
+
+    /// Spec `server-connection`, "Server without the overview": a 404 to the overview is its own error, and enters
+    /// the too-old reason at once.
+    @Test func notFoundAtTheOverviewIsTooOld() async {
+        let transport = FakeTransport(clock: clock)
+        transport.override(overviewTarget, .json(404, "{\"error\":\"not found\"}"))
+        let client = client(transport)
+        await #expect(throws: ClientError.noOverview) { try await client.overview() }
+        #expect(ConnectionSupervisor.immediateReason(ClientError.noOverview) == .tooOld)
+    }
+
+    @Test func overviewStatuses() async {
+        let transport = FakeTransport(clock: clock)
+        let client = client(transport)
+        transport.override(overviewTarget, .json(503, "{}"))
+        await #expect(throws: ClientError.serverError(503)) { try await client.overview() }
+        for status in [302, 400] {
+            transport.override(overviewTarget, .json(status, "{}"))
+            await #expect(throws: (any Error).self) { try await client.overview() }
+            do {
+                _ = try await client.overview()
+            } catch {
+                #expect(ConnectionSupervisor.immediateReason(error) == .notKaban, "status \(status)")
+            }
+        }
     }
 
     @Test(arguments: [421, 403])
     func refusedAddress(status: Int) async {
         let transport = FakeTransport(clock: clock)
-        transport.override("/api/v1/boards", .json(status, "{\"error\":\"x\"}"))
+        transport.override(overviewTarget, .json(status, "{\"error\":\"x\"}"))
         transport.overrideStream(.json(status, "{\"error\":\"x\"}"))
         let client = client(transport)
-        await #expect(throws: ClientError.refused(status)) { try await client.boards() }
+        await #expect(throws: ClientError.refused(status)) { try await client.overview() }
         await #expect(throws: ClientError.refused(status)) { try await client.openEventStream() }
     }
 
     @Test func otherStatusesAndFailuresAreLost() async {
         let transport = FakeTransport(clock: clock)
-        transport.override("/api/v1/boards", .json(503, "{}"))
+        transport.override(overviewTarget, .json(503, "{}"))
         transport.overrideStream(.fail)
         let client = client(transport)
-        await #expect(throws: ClientError.serverError(503)) { try await client.boards() }
+        await #expect(throws: ClientError.serverError(503)) { try await client.overview() }
         await #expect(throws: ClientError.unreachable) { try await client.openEventStream() }
-        transport.override("/api/v1/boards", .fail)
-        await #expect(throws: ClientError.unreachable) { try await client.boards() }
+        transport.override(overviewTarget, .fail)
+        await #expect(throws: ClientError.unreachable) { try await client.overview() }
     }
 
     /// A 5xx answer to any of the app's own requests is a failed connection, never "not a Kaban server".
@@ -59,13 +89,11 @@ import Testing
     func serverErrorsAreFailedConnections(status: Int) async {
         let transport = FakeTransport(clock: clock)
         transport.setBoards([("alpha", "Alpha")])
-        transport.override("/api/v1/boards", .json(status, "{}"))
-        transport.override("/api/v1/boards/alpha/cards", .json(status, "{}"))
+        transport.override(overviewTarget, .json(status, "{}"))
         transport.override("/", .body(status, "text/html", "<h1>error</h1>"))
         transport.overrideStream(.json(status, "{\"error\":\"x\"}"))
         let client = client(transport)
-        await #expect(throws: ClientError.serverError(status)) { try await client.boards() }
-        await #expect(throws: ClientError.serverError(status)) { try await client.cards(board: "alpha") }
+        await #expect(throws: ClientError.serverError(status)) { try await client.overview() }
         await #expect(throws: ClientError.serverError(status)) { try await client.openEventStream() }
         #expect(await client.checkWebApp() == .unreachable)
         #expect(ConnectionSupervisor.immediateReason(ClientError.serverError(status)) == nil)
@@ -78,9 +106,9 @@ import Testing
     @Test func otherStatusesStayNotKaban() async {
         let transport = FakeTransport(clock: clock)
         let client = client(transport)
-        for status in [404, 418, 499, 600] {
-            transport.override("/api/v1/boards", .json(status, "{}"))
-            await #expect(throws: ClientError.badStatus(status)) { try await client.boards() }
+        for status in [400, 418, 499, 600] {
+            transport.override(overviewTarget, .json(status, "{}"))
+            await #expect(throws: ClientError.badStatus(status)) { try await client.overview() }
             #expect(ConnectionSupervisor.immediateReason(ClientError.badStatus(status)) == .notKaban)
         }
         transport.overrideStream(.json(404, "{}"))
@@ -91,11 +119,11 @@ import Testing
 
     @Test func notKabanAnswers() async {
         let transport = FakeTransport(clock: clock)
-        transport.override("/api/v1/boards", .body(200, "text/html", "<html></html>"))
+        transport.override(overviewTarget, .body(200, "text/html", "<html></html>"))
         transport.overrideStream(.body(200, "text/plain", "hello"))
         let client = client(transport)
-        await #expect(throws: ClientError.notKaban("board list is not a JSON object with a boards list")) {
-            try await client.boards()
+        await #expect(throws: ClientError.notKaban("overview is not a JSON object")) {
+            try await client.overview()
         }
         await #expect(throws: ClientError.notKaban("stream content type is text/plain")) {
             try await client.openEventStream()
@@ -104,13 +132,13 @@ import Testing
 
     @Test func heldRequestFailsAfterTenSeconds() async throws {
         let transport = FakeTransport(clock: clock)
-        transport.override("/api/v1/boards", .hold)
+        transport.override(overviewTarget, .hold)
         let client = client(transport)
         let outcome = Locked<(ClientError?, Duration?)>((nil, nil))
         let clock = clock
         let task = Task {
             do {
-                _ = try await client.boards()
+                _ = try await client.overview()
             } catch {
                 outcome.withLock { $0 = (error as? ClientError, clock.now()) }
             }
@@ -172,10 +200,15 @@ import Testing
                 .state(.notConnected(.refused), address), .connection,
                 "state not-connected http://127.0.0.1:4100 refused"
             ),
+            (
+                .state(.notConnected(.tooOld), address), .connection,
+                "state not-connected http://127.0.0.1:4100 too-old"
+            ),
+            (.streamSilent(address), .connection, "stream-silent http://127.0.0.1:4100"),
             (.overrideIgnored(.serverAddress), .connection, "override-ignored serverAddress"),
             (.count(4), .waiting, "count 4"),
             (.reread(.connect), .waiting, "reread connect"),
-            (.reread(.newBoard), .waiting, "reread new-board"),
+            (.reread(.event), .waiting, "reread event"),
             (.reread(.periodic), .waiting, "reread periodic"),
             (.badge(1234), .badge, "badge 1234"),
             (.badge(nil), .badge, "badge none"),
@@ -205,11 +238,13 @@ import Testing
         }
     }
 
-    @Test func noEntryTakesATitleOrBoardName() {
-        // Every payload is a fixed word, a number, an address, a URL or a card reference (board key and card id).
+    @Test func noEntryTakesATitleBoardNameOrLaneName() {
+        // Every payload is a fixed word, a number, an address, a URL or a card reference (board key and card id):
+        // never a title, a board's name or a lane's name.
         // This test fails to compile if a case gains a free-text payload that is not one of these.
         let entries: [ActivityEntry] = [
-            .state(.connected, address), .overrideIgnored(.showBanners), .count(1), .reread(.connect), .badge(1),
+            .state(.connected, address), .overrideIgnored(.showBanners), .count(1), .reread(.connect),
+            .reread(.event), .streamSilent(address), .state(.notConnected(.tooOld), address), .badge(1),
             .icon(connected: true), .posted(ref), .postedSummary(1), .withdrawn(ref), .skipped(ref, .off),
             .load(address.rootURL, server: address), .explain(.connecting), .external(address.rootURL, server: address),
             .blocked(address.rootURL, server: address),

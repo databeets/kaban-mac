@@ -1,6 +1,6 @@
 # Steps that need a person
 
-These tasks of the change `add-waiting-badge-and-board-window` are prepared as far as a command line can take them. Each needs someone at the Mac: to answer a system prompt, grant a permission, look at the Dock or the menu bar, click, or use Icon Composer. Nothing here was done by an agent. When a step is done, tick its task in `openspec/changes/add-waiting-badge-and-board-window/tasks.md` and write what you saw under "Platform notes" in `README.md`.
+These tasks of the changes `add-waiting-badge-and-board-window` and `use-overview-for-waiting` are prepared as far as a command line can take them. Each needs someone at the Mac: to answer a system prompt, grant a permission, look at the Dock or the menu bar, click, or use Icon Composer. Nothing here was done by an agent. When a step is done, tick its task in the change's `tasks.md` (`openspec/changes/add-waiting-badge-and-board-window/` unless the section names `use-overview-for-waiting`) and write what you saw under "Platform notes" in `README.md`.
 
 Commands are run from the repository root unless a step says otherwise. Where a step needs a Kaban server, start one on a scratch data directory, in a second terminal, from the server repository's root:
 
@@ -117,7 +117,8 @@ Record the results in "Platform notes" and tick 1.7.
 
 2. Launch Kaban pointed at the server. No Kaban item is in the menu bar. Open Settings and turn on `Show in menu bar`: the Kaban mark with `12` appears within a second; turn it off and on again.
 3. With Accessibility Inspector, check the item's label: `Kaban, 12 waiting`.
-4. Open the item's menu: `12 waiting for you`, ten cards (`task-0001` to `task-0004` first, then `task-0005`, `task-0006`, then `task-0007` to `task-0010`), each with its title and board name, `and 2 more`, `Connected to http://127.0.0.1:4321`, `Open Board`, `Settings…`, `Quit Kaban`.
+4. Open the item's menu: `12 waiting for you`, ten cards, `and 2 more`, `Connected to http://127.0.0.1:4321`, `Open Board`, `Settings…`, `Quit Kaban`. Since `use-overview-for-waiting` the cards that ask for an answer come first (`task-0001` to `task-0004`, in Needs input), then the others in the server's order, longest waiting first (`task-0005`, `task-0006`, then `task-0007` to `task-0010`). Each card is one line, `<id>  <title> — <board name> · <lane name>`, for example `task-0001  Alpha 1 — Alpha project · Needs input` and `task-0007  Beta 1 — Beta · Verify`.
+   With VoiceOver on (⌘F5), move through the open menu: each card entry is read with its id, its title, its board's name and its lane's name, in one item (spec `menu-bar-item`, "A waiting card is read out with its board"). Turn VoiceOver off again.
 5. Choose a `beta` card: the board window comes to the front (the server logs `GET /boards/beta` if it serves pages). Choose `and 2 more` and `Open Board`: the window at `/`. Choose `Settings…`: the settings window opens.
 6. Move every card to `archive`: the label reads `Kaban, nothing waiting` and the menu `Nothing waiting`. Stop the server and wait 10 seconds: `Kaban, not connected`, and the menu shows the connection state with `Try again`; start the server and choose `Try again`: the app connects at once.
 7. Choose `Quit Kaban`: the app quits. Stop the server. Tick 4.5.
@@ -134,7 +135,7 @@ Turn on `Show in menu bar`, then take a screenshot of the menu bar with the appe
 
 With notifications allowed (task 1.4), the menu bar item on and Settings open:
 
-1. Fresh server; `board factory "Factory"`; create six cards; move them through every lane (`propose`, `approve`, `implement`, `verify`, `needs-input`, `archive`, `inbox`). At each step the badge, the menu bar item and the status line show the number of cards in `approve`, `verify` and `needs-input`.
+1. Fresh server; `board factory "Factory"`; create six cards; move them through every lane (`propose`, `approve`, `implement`, `verify`, `needs-input`, `archive`, `inbox`). At each step the badge, the menu bar item and the status line show the number of cards in `approve`, `verify` and `needs-input` (since `use-overview-for-waiting`: the `count` of `GET /api/v1/overview?group=waiting-on-me`, which on this default-workflow board is the same number).
 2. Restart the server within 5 seconds: nothing changes on screen.
 3. Stop it for 15 seconds: the black tile and no badge, the menu bar item reads not connected; start it again: the white tile and the badge return.
 4. Create a second board with a card and move it to `approve`: the count rises by one.
@@ -142,6 +143,35 @@ With notifications allowed (task 1.4), the menu bar item on and Settings open:
 6. Quit Kaban and stop the server. Tick 6.2.
 
 The same sequence was run by the builder without watching the screen, with banners off; the log entries agreed with the server's card lists at every step.
+
+## `use-overview-for-waiting`, tasks 6.1 to 6.3: against a real server with the overview
+
+These need a Kaban server built with `add-overview` (with `board_name` in each entry), `add-card-comments`, `add-stream-ping` and the `document-review` workflow example, and, for 6.3, a build from before `add-overview`. How to create a board with a workflow and how to open and answer a question are in the server's README; the shell helpers above cover boards without a workflow, cards and moves. To read what the server says waits, at any step:
+
+```
+curl -s "$B/overview?group=waiting-on-me&limit=500"
+```
+
+Install the current build first, with Kaban not running: `scripts/build.sh && scripts/install.sh`. Banners on and allowed, the menu bar item on, Settings open.
+
+**6.1, two workflows.**
+
+1. On a fresh data directory: `board alpha "Alpha project"` (default workflow), and board `docs` named `Document review` with the `document-review` example. Create a few cards on each.
+2. Move cards through every lane of both boards (`alpha`: `propose`, `approve`, `implement`, `verify`, `needs-input`, `archive`; `docs`: `drafted`, `open-for-comment`, `revising`, `awaiting-decision`, `decided`). At each step the status line, the badge, the menu bar item's menu and the board window's list (with the server's first slice of pages, or none) agree with the overview's `count` and entries: an `alpha` card counts in Approve, Verify and Needs input; a `docs` card only in `awaiting-decision`, shown as `Document review · Awaiting decision`.
+3. With VoiceOver on, move through the menu: each card entry is read with its id, title, board name and lane name (`… Alpha project · Approve`, `… Document review · Awaiting decision`). In the board window's list, each card is one element read the same way.
+4. The log has one `reread event` per read the moves called for, `reread periodic` about once a minute when nothing moves, and no `reread new-board`. Tick 6.1.
+
+**6.2, open questions on gate cards.**
+
+1. Move an `alpha` card to `approve` and a `docs` card to `awaiting-decision`: no banner for either.
+2. Open a question on each. Within 2 seconds of each, a banner: title `Needs your answer`, subtitle `Alpha project` (or `Document review`), text `<id> <title>`. The log has `posted alpha/<id>` and `posted docs/<id>`.
+3. Answer both questions. The log has `withdrawn alpha/<id>` and `withdrawn docs/<id>`, and Notification Centre no longer lists the two banners; the count does not change. Tick 6.2.
+
+**6.3, a server too old for the app.**
+
+1. Start the server's build from before `add-overview` on another port (for example 4322), and point Kaban at it for one launch: `open ~/Applications/Kaban.app --args -serverAddress http://127.0.0.1:4322`.
+2. Within 2 seconds: the status line reads `Not connected: the Kaban server at http://127.0.0.1:4322 is too old for this app`, the menu's connection line the same with `Try again`, the menu heading `Not connected`, and the Dock shows the black tile without a badge. The log has `state not-connected http://127.0.0.1:4322 too-old`, `icon not-connected` and `badge none`, once, and the old server logs no `GET /api/v1/boards`.
+3. Quit Kaban and stop the old server. Tick 6.3.
 
 ## A real click on a link to another site (after task 7.7)
 

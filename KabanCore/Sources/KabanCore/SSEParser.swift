@@ -4,12 +4,22 @@ import Foundation
 public struct SSEMessage: Equatable, Sendable {
     public var event: String
     public var data: String
+    /// The last event ID buffer of the SSE standard: the id of this message, or the one an earlier message left.
     public var id: String?
+    /// Whether this message carried a non-empty `id` line of its own (design decision 7). Only then is `id` this
+    /// message's own id; a message without one, such as a ping, never counts as an event.
+    public var hasOwnID: Bool
 
-    public init(event: String, data: String, id: String?) {
+    public init(event: String, data: String, id: String?, hasOwnID: Bool = false) {
         self.event = event
         self.data = data
         self.id = id
+        self.hasOwnID = hasOwnID
+    }
+
+    /// The message's own id, or `nil` when it has none.
+    public var ownID: String? {
+        hasOwnID ? id : nil
     }
 }
 
@@ -29,6 +39,7 @@ public struct SSEParser: Sendable {
     private var eventType = ""
     private var dataLines: [String] = []
     private var hasData = false
+    private var hasOwnID = false
     private var lastEventID: String?
 
     public init() {}
@@ -86,7 +97,10 @@ public struct SSEParser: Sendable {
             dataLines.append(String(value))
             hasData = true
         case "id":
-            if !value.contains("\0") { lastEventID = String(value) }
+            if !value.contains("\0") {
+                lastEventID = String(value)
+                hasOwnID = !value.isEmpty
+            }
         default: break
         }
         return nil
@@ -97,9 +111,11 @@ public struct SSEParser: Sendable {
             eventType = ""
             dataLines.removeAll()
             hasData = false
+            hasOwnID = false
         }
         guard hasData else { return nil }
         let type = eventType.isEmpty ? "message" : eventType
-        return SSEMessage(event: type, data: dataLines.joined(separator: "\n"), id: lastEventID)
+        return SSEMessage(
+            event: type, data: dataLines.joined(separator: "\n"), id: lastEventID, hasOwnID: hasOwnID)
     }
 }

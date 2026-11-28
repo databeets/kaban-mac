@@ -7,10 +7,6 @@ private func ref(_ board: String, _ id: String) -> CardRef {
     CardRef(board: board, card: id)
 }
 
-private func snap(_ board: String, _ id: String, _ lane: Lane, _ revision: Int) -> CardSnapshot {
-    CardSnapshot(id: id, board: board, title: "T", lane: lane, revision: revision)
-}
-
 @Suite struct BannerLedgerTests {
     @Test func cardBannerWithdrawnWhenAnswered() {
         var ledger = BannerLedger()
@@ -89,7 +85,9 @@ private func snap(_ board: String, _ id: String, _ lane: Lane, _ revision: Int) 
         let (chunks, continuation) = ByteChunks.makeStream()
         continuation.yield(Array(repeating: 0x61, count: SSEParser.lineLimit + 1))
         continuation.finish()
-        await #expect(throws: StreamLineTooLong.self) { try await EventStream(chunks: chunks, cancel: {}).run { _ in } }
+        await #expect(throws: StreamLineTooLong.self) {
+            try await EventStream(chunks: chunks, cancel: {}).run(onMessage: { _ in })
+        }
     }
 }
 
@@ -173,6 +171,8 @@ private func snap(_ board: String, _ id: String, _ lane: Lane, _ revision: Int) 
     @Test func newEntries() {
         #expect(ActivityEntry.streamLineTooLong(.standard).message == "stream-line-too-long http://127.0.0.1:4100")
         #expect(ActivityEntry.streamLineTooLong(.standard).category == .connection)
+        #expect(ActivityEntry.streamSilent(.standard).message == "stream-silent http://127.0.0.1:4100")
+        #expect(ActivityEntry.streamSilent(.standard).category == .connection)
         #expect(ActivityEntry.withdrawnSummary.message == "withdrawn-summary")
         #expect(ActivityEntry.withdrawnAll.message == "withdrawn-all")
         #expect(ActivityEntry.withdrawnAll.category == .banner)
@@ -208,62 +208,5 @@ private func snap(_ board: String, _ id: String, _ lane: Lane, _ revision: Int) 
         snapshot.isCurrent = false
         #expect(snapshot.menuHeading == "Last known: 3 waiting (not connected)")
         #expect(snapshot.explanationListHeading == "Last known: 3 waiting (not connected)")
-    }
-}
-
-@Suite struct ReadStagingTests {
-    private func live(_ cards: [CardSnapshot]) -> WaitingStore {
-        var store = WaitingStore()
-        store.beginFullRead()
-        _ = store.applyFullRead(boards: [BoardInfo(key: "alpha", name: "A")], cards: ["alpha": cards])
-        return store
-    }
-
-    @Test func olderEventDoesNotUndoTheRead() {
-        var store = live([])
-        store.beginFullRead()
-        _ = store.apply(MoveEvent(board: "alpha", card: "task-0001", lane: .approve, from: .inbox, revision: 2))
-        _ = store.applyFullRead(
-            boards: [BoardInfo(key: "alpha", name: "A")], cards: ["alpha": [snap("alpha", "task-0001", .implement, 3)]])
-        #expect(store.count == 0)
-    }
-
-    @Test func failedReadLeavesTheHeldStateUnchanged() {
-        var store = live([snap("alpha", "task-0001", .verify, 2)])
-        store.beginFullRead()
-        store.abandonFullRead()
-        #expect(store.count == 1)
-        store.beginBoardRead("alpha")
-        store.abandonBoardRead("alpha")
-        #expect(store.count == 1)
-    }
-
-    @Test func oneBoardReadReplacesThatBoard() {
-        var store = WaitingStore()
-        store.beginFullRead()
-        _ = store.applyFullRead(
-            boards: [BoardInfo(key: "alpha", name: "A"), BoardInfo(key: "beta", name: "B")],
-            cards: [
-                "alpha": [snap("alpha", "task-0001", .verify, 5), snap("alpha", "task-0002", .approve, 1)],
-                "beta": [snap("beta", "task-0003", .approve, 1)],
-            ])
-        store.beginBoardRead("alpha")
-        _ = store.applyCards([snap("alpha", "task-0001", .inbox, 1)], board: "alpha")
-        #expect(store.count == 1)
-        #expect(store.lane(of: ref("beta", "task-0003")) == .approve)
-    }
-
-    @Test func eventDuringABoardReadIsKept() {
-        var store = live([snap("alpha", "task-0001", .inbox, 1)])
-        store.beginBoardRead("alpha")
-        _ = store.apply(MoveEvent(board: "alpha", card: "task-0001", lane: .verify, from: .inbox, revision: 2))
-        _ = store.applyCards([snap("alpha", "task-0001", .inbox, 1)], board: "alpha")
-        #expect(store.count == 1)
-    }
-
-    @Test func eventsBetweenReadsNeverGoBackwards() {
-        var store = live([snap("alpha", "task-0001", .verify, 3)])
-        _ = store.apply(MoveEvent(board: "alpha", card: "task-0001", lane: .implement, from: .verify, revision: 2))
-        #expect(store.count == 1)
     }
 }

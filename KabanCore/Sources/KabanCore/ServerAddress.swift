@@ -45,7 +45,7 @@ public struct ServerAddress: Hashable, Sendable, CustomStringConvertible {
     /// The origin's root URL, `http://<host>:<port>/`.
     public var rootURL: URL { URL(string: "\(description)/")! }
 
-    /// The URL of an absolute path on this server, such as `/api/v1/boards`.
+    /// The URL of an absolute path on this server, such as `/api/v1/events/stream`.
     public func url(path: String) -> URL {
         URL(string: description + path)!
     }

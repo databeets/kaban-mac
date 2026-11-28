@@ -49,7 +49,9 @@ private let refusedAll = NotificationPermissions(
     authorization: .denied, alert: .disabled, sound: .disabled, badge: .disabled)
 
 private func waiting(_ id: String) -> WaitingCard {
-    WaitingCard(ref: CardRef(board: "alpha", card: id), boardName: "Alpha", lane: .needsInput, title: "T")
+    WaitingCard(
+        ref: CardRef(board: "alpha", card: id), title: "T", lane: .needsInput, boardName: "Alpha",
+        laneName: "Needs input", asks: true)
 }
 
 @MainActor @Suite struct NotificationServiceTests {

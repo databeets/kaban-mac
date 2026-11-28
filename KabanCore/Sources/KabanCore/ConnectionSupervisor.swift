@@ -1,8 +1,9 @@
 import Foundation
 
-/// Owns the connection to the one server (design decision 9): opens the stream first and reads second, follows
-/// moves, re-reads on reconnects, for new boards and every five minutes, retries on a schedule, and publishes a
-/// snapshot on every change.
+/// Owns the connection to the one server (design decisions 4 and 9 of the first change, 3, 4 and 7 of this one):
+/// opens the stream first and reads the overview second, reads again when an event calls for it, after every
+/// reconnect and 60 seconds after the last read, one read at a time; retries on a schedule; notices a silent stream;
+/// and publishes a snapshot after every read and every change of state.
 public actor ConnectionSupervisor {
     public typealias ClientFactory = @Sendable (ServerAddress) -> KabanClient
 
@@ -11,20 +12,20 @@ public actor ConnectionSupervisor {
     public static let steadyRetryDelay: Duration = .seconds(10)
     /// How long without a successful connection before the app counts as not connected.
     public static let notConnectedAfter: Duration = .seconds(10)
-    /// How long after the last full read the periodic re-read runs.
-    public static let periodicReread: Duration = .seconds(300)
+    /// How long after the last answered read the periodic read runs.
+    public static let periodicReread: Duration = .seconds(60)
+    /// How long a stream that has carried a ping may stay without a byte before it counts as lost.
+    public static let silenceLimit: Duration = .seconds(15)
+    /// How often the silence is judged.
+    public static let silenceCheck: Duration = .seconds(1)
 
     public static func retryDelay(afterFailures failures: Int) -> Duration {
         failures < retryDelays.count ? retryDelays[failures] : steadyRetryDelay
     }
 
-    private enum Job: Hashable, Sendable {
-        case newBoard(String)
-        case titles(String)
-        case periodic
-    }
-
     private struct StreamEnded: Error {}
+    /// The stream carried a ping and then nothing for `silenceLimit`.
+    struct StreamSilent: Error {}
 
     private let clock: any KabanClock
     private let log: any ActivityLogSink
@@ -50,14 +51,17 @@ public actor ConnectionSupervisor {
     private var outageID = 0
     private var outageTimer: Task<Void, Never>?
     private var batchTimer: Task<Void, Never>?
-    private var jobs: AsyncStream<Job>.Continuation?
-    private var queuedJobs: Set<Job> = []
-    /// Boards whose cards are being read by a running job.
-    private var readingBoards: [String: Int] = [:]
-    private var awaitingTitle: [String: [CardRef]] = [:]
     private var started = false
     /// Whether the current attempt's stream is still open; a full read completing after it ended does not connect.
     private var streamOpen = false
+
+    // The current attempt's reads: when to read, the signal that wakes its reader, and the 60-second timer.
+    private var scheduler = ReadScheduler()
+    private var reads: AsyncStream<RereadReason>.Continuation?
+    private var intervalTimer: Task<Void, Never>?
+    // The current attempt's stream: when its last byte arrived, and whether it has carried a ping.
+    private var lastByte: Duration = .zero
+    private var pingSeen = false
 
     public init(
         address: ServerAddress, clock: any KabanClock, log: any ActivityLogSink, makeClient: @escaping ClientFactory,
@@ -91,7 +95,7 @@ public actor ConnectionSupervisor {
         restart()
     }
 
-    /// The Mac woke: close the stream and attempt at once, reading every board again.
+    /// The Mac woke: close the stream and attempt at once, with a full read.
     public func wake() {
         guard started else { return }
         if phase == .connected {
@@ -112,7 +116,6 @@ public actor ConnectionSupervisor {
         batcher = BannerBatcher()
         batchTimer?.cancel()
         batchTimer = nil
-        awaitingTitle = [:]
         isCurrent = false
         failures = 0
         phase = .connecting
@@ -144,11 +147,15 @@ public actor ConnectionSupervisor {
         generation += 1
         runTask?.cancel()
         runTask = nil
-        jobs?.finish()
-        jobs = nil
-        queuedJobs = []
-        readingBoards = [:]
-        releaseAllAwaiting()
+        endReads()
+    }
+
+    /// Ends the current attempt's reads: nothing more is started, and its timer stops.
+    private func endReads() {
+        reads?.finish()
+        reads = nil
+        intervalTimer?.cancel()
+        intervalTimer = nil
     }
 
     private func restart() {
@@ -171,6 +178,9 @@ public actor ConnectionSupervisor {
         }
     }
 
+    /// One attempt: the stream, then the reads the scheduler asks for, until something fails. An attempt made
+    /// while not connected never changes the state by itself: it ends in `connected` once the stream is open and the
+    /// first read has succeeded, or back in `notConnected` with its own failure's reason.
     private func attempt(_ current: Int) async {
         let client = client
         let stream: EventStream
@@ -181,19 +191,23 @@ public actor ConnectionSupervisor {
             return
         }
         guard current == generation, !Task.isCancelled else { return }
-        // An attempt made while not connected never changes the state by itself: it ends in `connected` on a
-        // complete full read, or back in `notConnected` with its own failure's reason (design decision 9).
 
-        let (jobStream, continuation) = AsyncStream<Job>.makeStream()
-        jobs = continuation
+        // The reader waits on this signal; the scheduler, not the buffer, makes sure at most one read waits.
+        let (readSignal, continuation) = AsyncStream<RereadReason>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        reads = continuation
+        scheduler = ReadScheduler()
         streamOpen = true
-        queuedJobs = []
+        pingSeen = false
+        lastByte = clock.now()
+        continuation.yield(scheduler.connect())
         let clock = clock
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     do {
-                        try await stream.run { move in await self.handle(move, current) }
+                        try await stream.run(
+                            onMessage: { message in await self.received(message, current) },
+                            onBytes: { await self.bytesArrived(current) })
                     } catch {
                         await self.streamClosed(current)
                         throw error
@@ -202,25 +216,27 @@ public actor ConnectionSupervisor {
                     throw StreamEnded()
                 }
                 group.addTask {
-                    try await self.fullRead(.connect, current)
-                    try await self.markConnected(current)
-                    for await job in jobStream {
-                        try await self.perform(job, current)
+                    var connected = false
+                    for await reason in readSignal {
+                        try await self.read(reason, client, current)
+                        if !connected {
+                            try await self.markConnected(current)
+                            connected = true
+                        }
                     }
                     throw CancellationError()
                 }
                 group.addTask {
                     while true {
-                        try await clock.sleep(for: ConnectionSupervisor.periodicReread)
-                        await self.enqueue(.periodic, current)
+                        try await clock.sleep(for: ConnectionSupervisor.silenceCheck)
+                        try await self.checkSilence(current)
                     }
                 }
                 defer { group.cancelAll() }
                 try await group.next()
             }
         } catch {
-            continuation.finish()
-            if current == generation { jobs = nil }
+            if current == generation { endReads() }
             lost(error, current)
             return
         }
@@ -228,165 +244,74 @@ public actor ConnectionSupervisor {
 
     // MARK: Reads
 
-    private func fullRead(_ reason: RereadReason, _ current: Int) async throws {
+    /// One overview read: logged, applied whole, published, and followed by the read the scheduler asks for.
+    private func read(_ reason: RereadReason, _ client: KabanClient, _ current: Int) async throws {
         guard current == generation else { throw CancellationError() }
         log.write(.reread(reason))
-        store.beginFullRead()
-        let client = client
-        let boards: [BoardInfo]
-        var lists: [String: [CardSnapshot]] = [:]
-        do {
-            boards = try await client.boards()
-            for board in boards {
-                lists[board.key] = try await client.cards(board: board.key)
-            }
-        } catch {
-            if current == generation { store.abandonFullRead() }
-            throw error
-        }
-        guard current == generation else { throw CancellationError() }
-        let decisions = store.applyFullRead(boards: boards, cards: lists)
-        handle(decisions, found: true)
-        for board in boards { releaseAwaiting(board.key) }
+        let answer = try await client.overview()
+        guard current == generation, !Task.isCancelled else { throw CancellationError() }
+        handle(store.apply(answer))
         publish()
+        if let next = scheduler.answered(lastEvent: answer.lastEvent) { reads?.yield(next) }
+        restartInterval(current)
     }
 
-    private func perform(_ job: Job, _ current: Int) async throws {
+    /// Every answered read starts the 60 seconds again.
+    private func restartInterval(_ current: Int) {
+        intervalTimer?.cancel()
+        let clock = clock
+        intervalTimer = Task {
+            // A cancelled timer must not fire; the check after the sleep runs on this actor, so a cancellation
+            // made before it is always seen.
+            guard (try? await clock.sleep(for: ConnectionSupervisor.periodicReread)) != nil, !Task.isCancelled
+            else { return }
+            self.intervalElapsed(current)
+        }
+    }
+
+    private func intervalElapsed(_ current: Int) {
+        guard current == generation, let reason = scheduler.intervalElapsed() else { return }
+        reads?.yield(reason)
+    }
+
+    // MARK: The stream
+
+    /// A message costs a comparison and a flag, never work in proportion to the cards held.
+    private func received(_ message: StreamMessage, _ current: Int) {
+        guard current == generation else { return }
+        if message.isPing { pingSeen = true }
+        guard let id = message.ownID, let reason = scheduler.event(id) else { return }
+        reads?.yield(reason)
+    }
+
+    private func bytesArrived(_ current: Int) {
+        guard current == generation else { return }
+        lastByte = clock.now()
+    }
+
+    /// Once the stream has carried a ping, `silenceLimit` without a byte ends the attempt (spec
+    /// `server-connection`, "Silent stream"). A stream that never carried one is not judged.
+    private func checkSilence(_ current: Int) throws {
         guard current == generation else { throw CancellationError() }
-        // Dequeued before the read starts, so that an event arriving during the read queues another one.
-        queuedJobs.remove(job)
-        let client = client
-        switch job {
-        case .periodic:
-            try await fullRead(.periodic, current)
-        case .titles(let key):
-            beginReading(key, current)
-            defer { endReading(key, current) }
-            try await readBoard(key, current)
-            publish()
-        case .newBoard(let key):
-            beginReading(key, current)
-            defer { endReading(key, current) }
-            if store.readBoards.contains(key) { return }
-            log.write(.reread(.newBoard))
-            let boards = try await client.boards()
-            guard current == generation else { throw CancellationError() }
-            store.applyBoardList(boards)
-            for board in boards where !store.readBoards.contains(board.key) {
-                try await readBoard(board.key, current)
-                releaseAwaiting(board.key)
-            }
-            publish()
-        }
+        if pingSeen && clock.now() - lastByte >= ConnectionSupervisor.silenceLimit { throw StreamSilent() }
     }
 
-    /// Reads one board's cards and swaps them in; a failed read changes nothing.
-    private func readBoard(_ key: String, _ current: Int) async throws {
-        store.beginBoardRead(key)
-        let cards: [CardSnapshot]
-        do {
-            cards = try await client.cards(board: key)
-        } catch {
-            if current == generation { store.abandonBoardRead(key) }
-            throw error
-        }
-        guard current == generation else { throw CancellationError() }
-        handle(store.applyCards(cards, board: key), found: false)
-    }
+    // MARK: Banners
 
-    private func beginReading(_ board: String, _ current: Int) {
-        guard current == generation else { return }
-        readingBoards[board, default: 0] += 1
-    }
-
-    /// A read of an earlier run ends after `cancelRun` has reset `readingBoards`; it must not touch the count of
-    /// the current run, which may be reading the same board key (after an address change, a wake or Try again).
-    private func endReading(_ board: String, _ current: Int) {
-        guard current == generation else { return }
-        let left = (readingBoards[board] ?? 1) - 1
-        readingBoards[board] = left > 0 ? left : nil
-        releaseAwaiting(board)
-    }
-
-    private func enqueue(_ job: Job, _ current: Int) {
-        guard current == generation, let jobs, !queuedJobs.contains(job) else { return }
-        queuedJobs.insert(job)
-        jobs.yield(job)
-    }
-
-    // MARK: Events
-
-    private func handle(_ move: MoveEvent, _ current: Int) {
-        guard current == generation else { return }
-        let outcome = store.apply(move)
-        switch outcome.read {
-        case .newBoard(let key): enqueue(.newBoard(key), current)
-        case .titles(let key): enqueue(.titles(key), current)
-        case nil: break
-        }
-        handle(outcome.banners, found: false)
-        publish()
-    }
-
-    private func titleReadPending(_ board: String) -> Bool {
-        queuedJobs.contains(.titles(board)) || queuedJobs.contains(.newBoard(board)) || readingBoards[board] != nil
-    }
-
-    private func handle(_ decisions: [BannerDecision], found: Bool) {
+    /// Posts from one read are found together: more than three make one summary at once.
+    private func handle(_ decisions: [BannerDecision]) {
         var actions: [BannerAction] = []
         var posts: [WaitingCard] = []
         for decision in decisions {
             switch decision {
             case .withdraw(let ref):
-                if var waiting = awaitingTitle[ref.board], let index = waiting.firstIndex(of: ref) {
-                    waiting.remove(at: index)
-                    awaitingTitle[ref.board] = waiting
-                } else {
-                    actions += batcher.withdraw(ref)
-                }
+                actions += batcher.withdraw(ref)
             case .post(let ref):
-                guard let card = store.waitingCard(ref) else { continue }
-                if card.title == nil && !found && titleReadPending(ref.board) {
-                    awaitingTitle[ref.board, default: []].append(ref)
-                } else {
-                    posts.append(card)
-                }
+                if let card = store.waitingCard(ref) { posts.append(card) }
             }
         }
-        if found {
-            actions += batcher.addFound(posts, now: clock.now())
-        } else {
-            batcher.add(posts, now: clock.now())
-        }
+        actions += batcher.addFound(posts, now: clock.now())
         emit(actions)
-        scheduleBatch()
-    }
-
-    /// Releases the posts waiting for a board's titles: those whose title is now known, and all of them once no
-    /// read of that board is queued or running.
-    private func releaseAwaiting(_ board: String) {
-        guard let refs = awaitingTitle[board], !refs.isEmpty else { return }
-        let stillPending = titleReadPending(board)
-        let ready = refs.filter { !stillPending || store.title(of: $0) != nil }
-        let waiting = refs.filter { !ready.contains($0) }
-        awaitingTitle[board] = waiting.isEmpty ? nil : waiting
-        let cards = ready.compactMap { ref -> WaitingCard? in
-            guard store.lane(of: ref) == .needsInput, store.knownQuestions.contains(ref) else { return nil }
-            return store.waitingCard(ref)
-        }
-        batcher.add(cards, now: clock.now())
-        scheduleBatch()
-    }
-
-    /// Releases every waiting post, with or without its title (the connection was lost or the run restarted).
-    private func releaseAllAwaiting() {
-        let refs = awaitingTitle.values.flatMap { $0 }
-        awaitingTitle = [:]
-        let cards = refs.compactMap { ref -> WaitingCard? in
-            guard store.lane(of: ref) == .needsInput, store.knownQuestions.contains(ref) else { return nil }
-            return store.waitingCard(ref)
-        }
-        batcher.add(cards, now: clock.now())
         scheduleBatch()
     }
 
@@ -434,8 +359,8 @@ public actor ConnectionSupervisor {
 
     private func lost(_ error: any Error, _ current: Int) {
         guard current == generation else { return }
-        releaseAllAwaiting()
         if error is StreamLineTooLong { log.write(.streamLineTooLong(address)) }
+        if error is StreamSilent { log.write(.streamSilent(address)) }
         let immediate = ConnectionSupervisor.immediateReason(error)
         if let immediate {
             enterNotConnected(immediate)
@@ -452,11 +377,13 @@ public actor ConnectionSupervisor {
         }
     }
 
-    /// Answers that show at once that the address is not a Kaban server, or refuses it. Everything else (no
-    /// connection, a timeout, a stream that ends, a 5xx answer) is `unreachable` once the 10 seconds have passed.
+    /// Answers that show at once that the address is not a Kaban server, refuses it, or is a Kaban server too old
+    /// for the app. Everything else (no connection, a timeout, a stream that ends or falls silent, a 5xx answer) is
+    /// `unreachable` once the 10 seconds have passed.
     static func immediateReason(_ error: any Error) -> NotConnectedReason? {
         switch error {
         case ClientError.refused: .refused
+        case ClientError.noOverview: .tooOld
         case ClientError.notKaban, ClientError.badStatus: .notKaban
         default: nil
         }

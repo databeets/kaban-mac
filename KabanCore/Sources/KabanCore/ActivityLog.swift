@@ -16,12 +16,17 @@ public enum NotConnectedReason: String, Sendable, Equatable {
     case unreachable
     case notKaban = "not-kaban"
     case refused
+    /// A Kaban server without the overview.
+    case tooOld = "too-old"
 }
 
-/// Why a full read starts.
+/// Why a full read starts (spec `activity-log`, "Waiting entries").
 public enum RereadReason: String, Sendable {
+    /// The first read of a connection attempt.
     case connect
-    case newBoard = "new-board"
+    /// A read an event called for.
+    case event
+    /// The read 60 seconds after the last.
     case periodic
 }
 
@@ -55,11 +60,12 @@ public enum LoggedState: Sendable, Equatable {
     case notConnected(NotConnectedReason)
 }
 
-/// One activity log entry. No case takes a card title or a board name, so neither can reach the log.
+/// One activity log entry. No case takes a card title, a board name or a lane name, so none can reach the log.
 public enum ActivityEntry: Sendable, Equatable {
     case state(LoggedState, ServerAddress)
     case overrideIgnored(OverrideName)
     case streamLineTooLong(ServerAddress)
+    case streamSilent(ServerAddress)
     case count(Int)
     case reread(RereadReason)
     case badge(Int?)
@@ -86,7 +92,7 @@ public enum ActivityEntry: Sendable, Equatable {
 
     public var category: LogCategory {
         switch self {
-        case .state, .overrideIgnored, .streamLineTooLong: .connection
+        case .state, .overrideIgnored, .streamLineTooLong, .streamSilent: .connection
         case .count, .reread: .waiting
         case .badge, .icon: .badge
         case .posted, .postedSummary, .withdrawn, .withdrawnSummary, .withdrawnAll, .skipped, .postFailed,
@@ -129,6 +135,7 @@ public enum ActivityEntry: Sendable, Equatable {
         case .state(.notConnected(let reason), let address): "state not-connected \(address) \(reason.rawValue)"
         case .overrideIgnored(let name): "override-ignored \(name.rawValue)"
         case .streamLineTooLong(let address): "stream-line-too-long \(address)"
+        case .streamSilent(let address): "stream-silent \(address)"
         case .count(let count): "count \(count)"
         case .reread(let reason): "reread \(reason.rawValue)"
         case .badge(let count?): "badge \(count)"

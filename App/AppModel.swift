@@ -103,7 +103,7 @@ import Observation
         if phaseChanged { board.connectionChanged() }
         if next.hasRead && next.isConnected && !cleanedLeftovers {
             cleanedLeftovers = true
-            let questions = Set(next.waiting.filter { $0.lane == .needsInput }.map(\.ref))
+            let questions = next.askingCards
             Task { await notifications.cleanUpLeftovers(questions: questions) }
         }
         // After each successful connection, whether or not banners are on, since the Dock badge needs the

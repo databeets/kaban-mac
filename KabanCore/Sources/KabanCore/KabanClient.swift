@@ -59,6 +59,9 @@ public enum ClientError: Error, Equatable, Sendable {
     case refused(Int)
     /// The answer is not what a Kaban server sends.
     case notKaban(String)
+    /// The overview request was answered 404: a Kaban server too old to have the overview (spec
+    /// `server-connection`, "Server without the overview").
+    case noOverview
     /// The task was cancelled.
     case cancelled
 }
@@ -73,15 +76,13 @@ public enum WebAppCheck: Equatable, Sendable {
     case notKaban
 }
 
-/// The app's own requests to the server: only `GET`, only four paths, no `Origin` and no body.
+/// The app's own requests to the server: only `GET`, only three, no `Origin`, no `Authorization` and no body
+/// (design decision 1).
 public struct KabanClient: Sendable {
-    public static let boardsPath = "/api/v1/boards"
     public static let streamPath = "/api/v1/events/stream"
+    /// The overview's `waiting-on-me` group, written exactly so, query and all.
+    public static let overviewPath = "/api/v1/overview?group=waiting-on-me&limit=500"
     public static let rootPath = "/"
-
-    public static func cardsPath(board: String) -> String {
-        "/api/v1/boards/\(ServerAddress.pathComponent(board))/cards"
-    }
 
     public let address: ServerAddress
     public let transport: any HTTPTransport
@@ -108,19 +109,14 @@ public struct KabanClient: Sendable {
         return request
     }
 
-    public func boards() async throws(ClientError) -> [BoardInfo] {
-        let data = try await fetchOK(path: KabanClient.boardsPath)
+    /// Reads the overview's `waiting-on-me` group. A 404 is `noOverview`; every other status is classified as for
+    /// any request (`check`), and an answer that is not what Kaban sends is `notKaban`.
+    public func overview() async throws(ClientError) -> OverviewAnswer {
+        let (head, data) = try await fetch(path: KabanClient.overviewPath, accept: "application/json")
+        if head.status == 404 { throw .noOverview }
+        try KabanClient.check(head)
         do {
-            return try KabanDecoding.boards(from: data)
-        } catch {
-            throw .notKaban(error.detail)
-        }
-    }
-
-    public func cards(board: String) async throws(ClientError) -> [CardSnapshot] {
-        let data = try await fetchOK(path: KabanClient.cardsPath(board: board))
-        do {
-            return try KabanDecoding.cards(from: data)
+            return try KabanDecoding.overview(from: data)
         } catch {
             throw .notKaban(error.detail)
         }
@@ -173,12 +169,6 @@ public struct KabanClient: Sendable {
         case 500..<600: throw .serverError(head.status)
         default: throw .badStatus(head.status)
         }
-    }
-
-    private func fetchOK(path: String) async throws(ClientError) -> Data {
-        let (head, data) = try await fetch(path: path, accept: "application/json")
-        try KabanClient.check(head)
-        return data
     }
 
     private func fetch(path: String, accept: String) async throws(ClientError) -> (HTTPHead, Data) {
