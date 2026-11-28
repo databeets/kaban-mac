@@ -1,0 +1,49 @@
+schema: spec-driven
+
+context: |
+  Kaban for Mac is a native macOS client of the Kaban server, a kanban board that is the
+  system of record for a personal "AI factory". Cards move through seven lanes: Inbox,
+  Propose, Approve, Implement, Verify, Needs input, Archive. The owner must act on cards in
+  Approve and Verify (his gates) and Needs input (an agent waits for his answer).
+  The app shows how many cards wait for him (Dock badge, optional menu bar item), posts a
+  banner for new questions, and shows the server's web app in a window.
+  The server is a separate project; the app consumes only its HTTP API and event stream on
+  the loopback address, as specified in that project's OpenSpec changes. Never change it here.
+  Everything stays on the owner's machine: no remote, no network beyond the loopback server.
+  No code, assets or text from any earlier implementation of Kaban or of a Kaban Mac app.
+  Scenarios must be observable from outside the app's code (accessibility tree, Dock badge,
+  notification centre, unified log, requests seen by a stand-in server), because a separate
+  verifier writes the checks. Say for each requirement how it is observed, and mark any that
+  cannot be checked automatically.
+  Nothing personal or employer-related, and no absolute local paths: the repo may become public.
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

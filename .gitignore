@@ -1,0 +1,34 @@
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Secrets and local config
+.env*
+*.xcconfig.local
+
+# Xcode
+build/
+DerivedData/
+*.xcresult
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+Package.resolved.local
+
+# Exports and archives
+*.xcarchive
+dist/
