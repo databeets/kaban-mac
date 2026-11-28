@@ -7,7 +7,7 @@ Shows on the app's Dock icon, at a glance and from anywhere, how many cards are 
 ## ADDED Requirements
 
 ### Requirement: Badge shows the count
-While connected, the Dock icon SHALL carry a badge with the count of waiting cards, written as a plain decimal number, whenever the count is above zero, and SHALL carry no badge when it is zero. The badge SHALL change within 2 seconds of the count changing.
+While connected, the app SHALL set the Dock badge to the count of waiting cards, written as a plain decimal number, whenever the count is above zero, and to no badge when it is zero, within 2 seconds of the count changing. Scenarios reading the Dock tile assume Kaban's badge setting is on.
 
 Check: automated through `badge` log entries; that the Dock tile shows the same badge is manual (a person or a screenshot), unless the Dock's accessibility tree is found to expose it (design, decision 15).
 
@@ -86,6 +86,16 @@ Check: automated through `badge` log entries; that the Dock tile shows the black
 - **WHEN** the app connects
 - **THEN** within 2 seconds of that answer the log has `icon not-connected`
 
+#### Scenario: Server goes away while Kaban is in the background
+- **GIVEN** the app is connected with 2 waiting, its board window is closed, and another app has been in front for 2 minutes
+- **WHEN** the stand-in stops and stays stopped, and Kaban is not brought to the front
+- **THEN** between 10 and 12 seconds after the loss the log has `icon not-connected` and `badge none`
+
+#### Scenario: Short server error keeps the white icon
+- **GIVEN** the app is connected with 2 waiting and shows the white icon
+- **WHEN** the stand-in closes the stream and answers every request with 503 for 4 seconds, then answers normally again
+- **THEN** no `icon not-connected` and no `badge none` entry is written
+
 #### Scenario: Short restart keeps the white icon
 - **GIVEN** the app is connected and shows the white icon
 - **WHEN** the stand-in stops and is answering again 4 seconds later
@@ -116,15 +126,25 @@ Check: manual (a person or a screenshot).
 - **WHEN** the owner quits Kaban
 - **THEN** its Dock item shows the white-background icon without a badge
 
-### Requirement: Badge does not need notification permission
-The badge SHALL be shown whether or not the owner has allowed the app's notifications, and whether banners are switched on or off.
+### Requirement: Badge needs the notification badge setting
+The app SHALL set the badge and write `badge` entries whatever the permission. The Dock draws it only while Kaban's notification badge setting is on, so with notifications refused or that setting off there is no Dock badge; the icon SHALL still show the connection in white or black, and settings SHALL say why the count is missing.
 
-Check: manual, since refusing the permission is a person's choice in a system prompt; after that the `badge` log entries are checked as above.
+Check: manual, since a person sets the badge setting; the log entries are then read automatically.
+
+#### Scenario: Badge setting on
+- **GIVEN** Kaban's notifications are allowed and the log's last `permission` entry has `badge=enabled`
+- **WHEN** the app is connected with 2 waiting
+- **THEN** the log has `badge 2` and the Dock icon shows the badge `2`
 
 #### Scenario: Notifications refused
-- **GIVEN** the owner has refused Kaban's notifications in the system prompt or in System Settings
+- **GIVEN** the owner has refused Kaban's notifications, and the log's last `permission` entry has `authorization=denied`
 - **WHEN** the app is connected with 2 waiting
-- **THEN** the Dock icon shows `2`
+- **THEN** the log has `badge 2`, the Dock shows the white-background icon with no badge, and settings read `Dock badges are turned off for Kaban in System Settings`
+
+#### Scenario: Badge turned off in System Settings
+- **GIVEN** Kaban's notifications are allowed and the Dock shows the badge `2`
+- **WHEN** a person turns off Badge application icon for Kaban in System Settings › Notifications and then brings Kaban to the front or launches it
+- **THEN** a `permission` entry with `badge=disabled` is written, the Dock no longer shows the badge, and settings read `Dock badges are turned off for Kaban in System Settings`
 
 ### Requirement: Clicking the Dock icon
 Clicking the app's Dock icon while the app is running SHALL show the board window, opening it at `/` if it is closed, and bring the app to the front. If the window is already open it SHALL be brought forward without reloading.

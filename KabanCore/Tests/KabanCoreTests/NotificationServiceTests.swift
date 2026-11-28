@@ -1,0 +1,267 @@
+import Foundation
+import Testing
+
+@testable import KabanCore
+
+/// A notification centre in memory: answers what the test sets, records requests, posts and removals.
+@MainActor final class FakeNotificationCenter: NotificationCenterClient {
+    var answer: NotificationPermissions
+    /// What the system answers to a request: the permissions it sets, and whether it granted.
+    var onRequest: (granted: Bool, then: NotificationPermissions)?
+    var requestError: NSError?
+    var addError: NSError?
+    /// Runs while the system is taking a post, before it is accepted.
+    var duringAdd: (() -> Void)?
+    private(set) var requests = 0
+    private(set) var added: [String] = []
+    private(set) var removed: [String] = []
+
+    init(_ answer: NotificationPermissions) {
+        self.answer = answer
+    }
+
+    func permissions() async -> NotificationPermissions { answer }
+
+    func requestAlertSoundBadge() async throws -> Bool {
+        requests += 1
+        if let requestError { throw requestError }
+        guard let onRequest else { return false }
+        answer = onRequest.then
+        return onRequest.granted
+    }
+
+    func add(_ request: BannerRequest) async throws {
+        duringAdd?()
+        if let addError { throw addError }
+        added.append(request.identifier)
+    }
+
+    func remove(identifiers: [String]) { removed += identifiers }
+    func removeAll() { removed.append("*") }
+    func delivered() async -> [DeliveredBanner] { [] }
+}
+
+private let allowedWithBadge = NotificationPermissions(
+    authorization: .authorized, alert: .enabled, sound: .enabled, badge: .enabled)
+private let allowedWithoutBadge = NotificationPermissions(
+    authorization: .authorized, alert: .enabled, sound: .enabled, badge: .notSupported)
+private let refusedAll = NotificationPermissions(
+    authorization: .denied, alert: .disabled, sound: .disabled, badge: .disabled)
+
+private func waiting(_ id: String) -> WaitingCard {
+    WaitingCard(ref: CardRef(board: "alpha", card: id), boardName: "Alpha", lane: .needsInput, title: "T")
+}
+
+@MainActor @Suite struct NotificationServiceTests {
+    @Test func asksWithBannersOff() async {
+        // The request does not depend on the banner switch: the app asks after a connection either way, and the
+        // switch only decides whether banners are posted.
+        let center = FakeNotificationCenter(.notAsked)
+        center.onRequest = (true, allowedWithBadge)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.requestIfNeeded()
+        #expect(center.requests == 1)
+        await service.perform([.post(waiting("task-0001"))], bannersOn: false)
+        #expect(center.added.isEmpty)
+        #expect(
+            log.messages == [
+                "permission authorization=not-asked alert=not-supported sound=not-supported badge=not-supported",
+                "permission-request alert+sound+badge granted",
+                "permission authorization=authorized alert=enabled sound=enabled badge=enabled",
+                "skipped alpha/task-0001 off",
+            ])
+    }
+
+    @Test func asksAgainWhenTheBadgeWasLeftOut() async {
+        let center = FakeNotificationCenter(allowedWithoutBadge)
+        center.onRequest = (true, allowedWithBadge)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.requestIfNeeded()
+        #expect(center.requests == 1)
+        #expect(
+            log.messages == [
+                "permission authorization=authorized alert=enabled sound=enabled badge=not-supported",
+                "permission-request alert+sound+badge granted",
+                "permission authorization=authorized alert=enabled sound=enabled badge=enabled",
+            ])
+        #expect(service.permission.badgesAllowed)
+    }
+
+    @Test(arguments: [allowedWithBadge, refusedAll])
+    func noSecondRequestOnceAnswered(answered: NotificationPermissions) async {
+        let center = FakeNotificationCenter(answered)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        for _ in 0..<3 { await service.requestIfNeeded() }
+        #expect(center.requests == 0)
+        #expect(!log.messages.contains { $0.hasPrefix("permission-request") })
+    }
+
+    @Test func badgeTurnedOffIsNotAskedAgain() async {
+        let center = FakeNotificationCenter(
+            NotificationPermissions(authorization: .authorized, alert: .enabled, sound: .enabled, badge: .disabled))
+        let service = NotificationService(client: center, log: RecordingLogSink())
+        await service.requestIfNeeded()
+        #expect(center.requests == 0)
+    }
+
+    @Test func requestErrorIsLogged() async {
+        let center = FakeNotificationCenter(.notAsked)
+        center.requestError = NSError(domain: "UNErrorDomain", code: 1)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.requestIfNeeded()
+        #expect(log.messages.contains("permission-request failed UNErrorDomain 1"))
+    }
+
+    @Test func refusalIsLogged() async {
+        let center = FakeNotificationCenter(.notAsked)
+        center.onRequest = (false, refusedAll)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.requestIfNeeded()
+        #expect(log.messages.contains("permission-request alert+sound+badge refused"))
+        #expect(log.messages.last == "permission authorization=denied alert=disabled sound=disabled badge=disabled")
+    }
+
+    @Test func postFailedOnASystemError() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        center.addError = NSError(domain: "UNErrorDomain", code: 1401)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.perform([.post(waiting("task-0004"))], bannersOn: true)
+        await service.perform([.summary((1...4).map { waiting("task-000\($0)") })], bannersOn: true)
+        #expect(log.messages.contains("post-failed alpha/task-0004 UNErrorDomain 1401"))
+        #expect(log.messages.contains("post-failed-summary UNErrorDomain 1401"))
+        #expect(!log.messages.contains { $0.hasPrefix("posted") })
+        // Not posted, so nothing is withdrawn later.
+        await service.perform([.withdraw(CardRef(board: "alpha", card: "task-0004"))], bannersOn: true)
+        #expect(!log.messages.contains { $0.hasPrefix("withdrawn") })
+    }
+
+    @Test func summaryPostRefused() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        center.addError = NSError(domain: "UNErrorDomain", code: 1)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        let cards = (1...4).map { waiting("task-000\($0)") }
+        await service.perform([.summary(cards)], bannersOn: true)
+        #expect(log.messages.filter { $0.hasPrefix("post") } == ["post-failed-summary UNErrorDomain 1"])
+        // Nothing was posted, so answering all four withdraws no summary.
+        await service.perform(cards.map { .withdraw($0.ref) }, bannersOn: true)
+        #expect(!log.messages.contains("withdrawn-summary"))
+    }
+
+    @Test func permissionRequestFails() async {
+        let center = FakeNotificationCenter(allowedWithoutBadge)
+        center.requestError = NSError(domain: "UNErrorDomain", code: 7)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.requestIfNeeded()
+        #expect(
+            log.messages == [
+                "permission authorization=authorized alert=enabled sound=enabled badge=not-supported",
+                "permission-request failed UNErrorDomain 7",
+            ])
+        #expect(center.requests == 1)
+        // The answer is still the same, so the next connection asks again.
+        await service.requestIfNeeded()
+        #expect(center.requests == 2)
+    }
+
+    @Test func failureEntryFormats() {
+        #expect(ActivityEntry.postFailedSummary("UNErrorDomain", 1).message == "post-failed-summary UNErrorDomain 1")
+        #expect(ActivityEntry.postFailedSummary("UNErrorDomain", 1).category == .banner)
+        #expect(
+            ActivityEntry.permissionRequestFailed("NSCocoaErrorDomain", 4097).message
+                == "permission-request failed NSCocoaErrorDomain 4097")
+        #expect(ActivityEntry.permissionRequestFailed("NSCocoaErrorDomain", 4097).category == .banner)
+    }
+
+    @Test func postedOnlyOnceAccepted() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        await service.perform([.post(waiting("task-0005"))], bannersOn: true)
+        #expect(center.added == ["needs-input.alpha.task-0005"])
+        #expect(log.messages.last == "posted alpha/task-0005")
+    }
+
+    /// The owner changes the address while the system is taking an old server's banner: it is taken down again
+    /// once accepted, and the rest of that server's actions are dropped.
+    @Test func postInProgressWhenTheAddressChangesIsTakenDown() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        center.duringAdd = {
+            center.duringAdd = nil
+            service.withdrawAll()
+        }
+        await service.perform([.post(waiting("task-0001")), .post(waiting("task-0002"))], bannersOn: true)
+        #expect(center.added == ["needs-input.alpha.task-0001"])
+        #expect(center.removed == ["*", "needs-input.alpha.task-0001"])
+        #expect(
+            log.messages.filter { !$0.hasPrefix("permission") } == [
+                "withdrawn-all", "posted alpha/task-0001", "withdrawn alpha/task-0001",
+            ])
+    }
+
+    @Test func summaryInProgressWhenTheAddressChangesIsTakenDown() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        center.duringAdd = {
+            center.duringAdd = nil
+            service.withdrawAll()
+        }
+        await service.perform([.summary((1...4).map { waiting("task-000\($0)") })], bannersOn: true)
+        #expect(center.removed == ["*", BannerLedger.summaryIdentifier])
+        #expect(
+            log.messages.filter { !$0.hasPrefix("permission") } == [
+                "withdrawn-all", "posted-summary 4", "withdrawn-summary",
+            ])
+    }
+
+    /// Actions after an address change are carried out as usual.
+    @Test func newServersBannersArePostedAfterTheChange() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let service = NotificationService(client: center, log: RecordingLogSink())
+        service.withdrawAll()
+        await service.perform([.post(waiting("task-0003"))], bannersOn: true)
+        #expect(center.added == ["needs-input.alpha.task-0003"])
+        #expect(center.removed == ["*"])
+    }
+
+    @Test func unchangedAnswerIsNotRepeated() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        for _ in 0..<3 { await service.refresh() }
+        #expect(log.messages.filter { $0.hasPrefix("permission ") }.count == 1)
+        center.answer = NotificationPermissions(
+            authorization: .authorized, alert: .enabled, sound: .enabled, badge: .disabled)
+        await service.refresh()
+        await service.refresh()
+        #expect(log.messages.filter { $0.hasPrefix("permission ") }.count == 2)
+    }
+}
+
+@Suite struct MenuBarHintTests {
+    private static let states: [NotificationPermissions] = [
+        .notAsked, allowedWithoutBadge, allowedWithBadge, refusedAll,
+        NotificationPermissions(authorization: .authorized, alert: .enabled, sound: .enabled, badge: .disabled),
+        NotificationPermissions(authorization: .authorized, alert: .disabled, sound: .enabled, badge: .enabled),
+    ]
+
+    @Test(arguments: states, [false, true])
+    func hintWhileTheBadgeCannotShowAndTheItemIsOff(permissions: NotificationPermissions, showMenuBarItem: Bool) {
+        let hint = permissions.menuBarHint(showMenuBarItem: showMenuBarItem)
+        if !permissions.badgesAllowed && !showMenuBarItem {
+            #expect(hint == "Turn on Show in menu bar to see the count without the Dock badge.")
+        } else {
+            #expect(hint == nil)
+        }
+    }
+}

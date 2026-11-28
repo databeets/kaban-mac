@@ -9,7 +9,7 @@ Conventions for every capability of this change: "the stand-in" is a test server
 ## ADDED Requirements
 
 ### Requirement: One server address
-The app SHALL talk to exactly one Kaban server, at the address in its settings, `http://127.0.0.1:4100` when none is set. Every request the app itself sends SHALL go to that host and port, with a `Host` header naming that host and port.
+The app SHALL talk to exactly one Kaban server, at the address in its settings, `http://127.0.0.1:4100` when none is set. Every request the app itself sends SHALL go to that host and port, with a `Host` header naming that host and port; for port 80 the header may name the host alone, as the system's HTTP stack writes it. On port 80 it SHALL treat a URL of the server the same with or without `:80`.
 
 Check: automated, by the requests the stand-in records.
 
@@ -22,6 +22,11 @@ Check: automated, by the requests the stand-in records.
 - **GIVEN** the server address is set to `http://localhost:4999` and the stand-in listens on port 4999
 - **WHEN** the app is launched
 - **THEN** every request the stand-in receives carries `Host: localhost:4999`
+
+#### Scenario: Address on port 80
+- **GIVEN** the server address is set to `HTTP://LOCALHOST:80` and the stand-in listens on port 80
+- **WHEN** the app is launched
+- **THEN** the status line reads `Connected to <address>` within 5 seconds, and every request the stand-in receives carries `Host: localhost` or `Host: localhost:80`
 
 ### Requirement: Read-only requests
 The app's own requests SHALL be `GET` requests for exactly `/api/v1/boards`, `/api/v1/boards/<key>/cards`, `/api/v1/events/stream` (with no query) and `/`, with no `Origin` header and no body. The app SHALL NOT send any other method or path itself. Requests made by the web page in the board window are not the app's own.
@@ -59,7 +64,7 @@ Check: automated, by the status line and log entries.
 - **THEN** the status line reads `Connected to <address>` and a `connection` log entry `state connected <address>` is written
 
 ### Requirement: Losing the connection
-The app SHALL count the connection as lost when the stream ends or fails, or when a request fails to connect, gets no complete answer within 10 seconds, or answers with a status other than 200. It SHALL then close the stream, keep the last known waiting cards, and retry.
+The app SHALL count the connection as lost when the stream ends or fails, or when a request fails to connect, gets no complete answer within 10 seconds (for the stream: no response headers within 10 seconds), or answers with a status other than 200. It SHALL then close the stream, keep the last known waiting cards, and retry.
 
 Check: automated, with the stand-in closing, refusing or holding requests.
 
@@ -71,7 +76,12 @@ Check: automated, with the stand-in closing, refusing or holding requests.
 #### Scenario: Read without an answer
 - **GIVEN** the stand-in accepts `GET /api/v1/boards` but never answers it
 - **WHEN** the app connects
-- **THEN** between 10 and 12 seconds after that request the app closes it and logs `state connecting <address>`
+- **THEN** between 10 and 12 seconds after that request the app closes it and its stream, and the stand-in then receives a new stream request on the retry schedule
+
+#### Scenario: Stream without headers
+- **GIVEN** the stand-in accepts stream connections but never sends response headers
+- **WHEN** the app makes an attempt
+- **THEN** between 10 and 10.5 seconds after the stream request arrived the app closes that connection, and a new stream request follows on the retry schedule
 
 #### Scenario: Server dropping a slow subscriber
 - **GIVEN** the app is connected to the stand-in
@@ -86,15 +96,35 @@ Check: automated, by the times of the attempts the stand-in records.
 #### Scenario: Growing delays
 - **GIVEN** the stand-in answers every request with status 503 and records when each arrives
 - **WHEN** the app is launched pointed at it and runs for 50 seconds
-- **THEN** the gaps between consecutive stream requests are about 1, 2, 4, 8, 10, 10 and 10 seconds, each within half a second
+- **THEN** each stream request after the first arrives 1, 2, 4, 8, 10, 10 and 10 seconds after the 503 that answered the one before, each within the retry tolerance
 
 #### Scenario: Server starts later
 - **GIVEN** nothing listens at the app's server address
 - **WHEN** the stand-in starts listening there 20 seconds after the app was launched
 - **THEN** the app is connected within 11 seconds of the stand-in starting
 
+### Requirement: Retry timing
+Each retry delay SHALL count from the moment the failed attempt ended: its last answer was received, its connection was refused or closed, or its deadline passed. The next attempt's stream request SHALL reach the server no earlier than 0.1 seconds before the delay is over and no later than 0.5 seconds after (the retry tolerance). Every scenario that says "on the retry schedule" means this.
+
+Check: automated, by the times of the answers the stand-in sent and the requests it received.
+
+#### Scenario: Delay counts from the failure, not the attempt's start
+- **GIVEN** the app is not connected with its delay at 10 seconds, and the stand-in answers the stream normally but holds `GET /api/v1/boards` for 3 seconds before answering 503
+- **WHEN** the next attempt is made
+- **THEN** the following stream request arrives between 9.9 and 10.5 seconds after the 503 was sent, that is about 13 seconds after the attempt's own stream request
+
+### Requirement: Timers hold in the background
+The retry schedule with its tolerance, and the 10 to 12 seconds before the not-connected state (spec `dock-badge`), SHALL hold while Kaban is not the active app and while it has no window open.
+
+Check: automated, with the board window closed and another app brought to the front by the check, by the times the stand-in records and `badge` log entries.
+
+#### Scenario: Retries in the background with no window
+- **GIVEN** the app is running with its board window closed and another app in front, has been so for 2 minutes, and the stand-in answers every request with 503
+- **WHEN** the app keeps running so for another 60 seconds, without being brought to the front
+- **THEN** every stream request after the first arrives 10 seconds after the 503 that answered the one before, within the retry tolerance
+
 ### Requirement: Try again at once
-"Try again", where the app offers it (board window, menu bar item), SHALL start a connection attempt at once, without waiting for the retry delay.
+"Try again", where the app offers it (board window, menu bar item), SHALL start a connection attempt at once, without waiting for the retry delay, cancelling any attempt still waiting for an answer.
 
 Check: automated, through the board window's "Try again" button and the stand-in.
 
@@ -104,7 +134,7 @@ Check: automated, through the board window's "Try again" button and the stand-in
 - **THEN** the stand-in receives a stream request within 1 second
 
 ### Requirement: Reconnect after waking
-When the Mac wakes from sleep, the app SHALL close its stream and start a connection attempt at once, reading every board again.
+When the Mac wakes from sleep, the app SHALL close its stream and start a connection attempt at once, reading every board again, also while not connected; if that attempt fails, it SHALL return to not connected with the failure's reason.
 
 Check: manual, since a check cannot put the Mac to sleep; a person sleeps and wakes the Mac and reads the log.
 
@@ -113,8 +143,13 @@ Check: manual, since a check cannot put the Mac to sleep; a person sleeps and wa
 - **WHEN** the Mac sleeps for at least one minute and is woken
 - **THEN** within 5 seconds of waking the log shows a new `state connected <address>` entry after a `reread connect` entry
 
+#### Scenario: Wake while not connected
+- **GIVEN** the app is not connected because the stand-in answers `GET /api/v1/boards` with 404 and a JSON `error` body
+- **WHEN** the Mac sleeps for at least one minute and is woken
+- **THEN** within 5 seconds of waking the stand-in receives a new stream request, and the status line reads `Not connected: <address> is not a Kaban server` throughout, never `Connecting`
+
 ### Requirement: Something other than Kaban at the address
-When `GET /api/v1/boards` answers 200 with anything but a JSON object holding a `boards` list, or the stream answers without `Content-Type: text/event-stream`, the app SHALL report that the address is not a Kaban server and keep retrying. When the server answers 421 or 403, it SHALL report that the server refused the address.
+When something answers at the address but not as Kaban does (a status other than 200, 421, 403 or a server error from 500 to 599; a redirect; a stream without `Content-Type: text/event-stream`; a list that is not the JSON object Kaban sends), the app SHALL report at once that the address is not a Kaban server, and keep retrying. A 421 or 403 SHALL be reported as the server refusing the address.
 
 Check: automated, with the stand-in answering wrongly, and the status line.
 
@@ -123,10 +158,45 @@ Check: automated, with the stand-in answering wrongly, and the status line.
 - **WHEN** the app connects
 - **THEN** the status line reads `Not connected: <address> is not a Kaban server`
 
+#### Scenario: Stream with an error status
+- **GIVEN** the stand-in answers `GET /api/v1/events/stream` with 404 and a JSON `error` body
+- **WHEN** the app connects
+- **THEN** within 2 seconds the status line reads `Not connected: <address> is not a Kaban server`, not `can't reach`
+
+#### Scenario: Stream with the wrong content type
+- **GIVEN** the stand-in answers `GET /api/v1/events/stream` with 200 and `Content-Type: text/plain`
+- **WHEN** the app connects
+- **THEN** within 2 seconds the status line reads `Not connected: <address> is not a Kaban server`
+
 #### Scenario: Address refused
 - **GIVEN** the stand-in answers every request with 421 and a JSON `error` body
 - **WHEN** the app connects
 - **THEN** the status line reads `Not connected: the server at <address> refused this address`
+
+### Requirement: Server errors count as unreachable
+A 5xx answer (status 500 to 599) to any of the app's own requests SHALL count exactly like a failed connection, never as not a Kaban server: the same 10 seconds keeping the last count and icon after a loss, then the reason `unreachable` (`Not connected: can't reach <address>`), and the same retry schedule.
+
+Check: automated, with the stand-in answering 5xx, the status line, and `connection` and `badge` log entries.
+
+#### Scenario: Server errors from launch
+- **GIVEN** the stand-in answers every request with 503
+- **WHEN** the app is launched pointed at it and runs for 15 seconds
+- **THEN** the status line reads `Not connected: can't reach <address>`, the log has `state not-connected <address> unreachable`, and no `state not-connected <address> not-kaban` entry is written
+
+#### Scenario: Short server error keeps the count
+- **GIVEN** the app is connected with 2 waiting
+- **WHEN** the stand-in closes the stream and answers every request with 500 for 4 seconds, then answers normally again with the same cards
+- **THEN** the app is connected again within 11 seconds of the stand-in answering normally, and no `badge none`, `icon not-connected` or `state not-connected` entry is written
+
+#### Scenario: Lasting server error
+- **GIVEN** the app is connected with 2 waiting
+- **WHEN** the stand-in closes the stream and from then on answers every request with 503
+- **THEN** between 10 and 12 seconds after the stream closed the log has `state not-connected <address> unreachable`, `icon not-connected` and `badge none`, the status line reads `Not connected: can't reach <address>`, and the stand-in keeps receiving stream requests on the retry schedule
+
+#### Scenario: Server error from the stream only
+- **GIVEN** the app is not connected, and the stand-in answers `GET /api/v1/events/stream` with 502 and every other request normally
+- **WHEN** the app makes its next attempt
+- **THEN** the status line reads `Not connected: can't reach <address>`, never `is not a Kaban server`
 
 ### Requirement: Changing the address
 When the server address is changed in settings, the app SHALL close its stream, forget every waiting card, and connect to the new address at once.
@@ -147,3 +217,58 @@ Check: automated, with the stand-in sending messages of each kind.
 - **GIVEN** the app is connected with 0 waiting
 - **WHEN** the stand-in sends a comment line, a message of type `card.created`, a `card.moved` message whose data is `not json`, and then a valid `card.moved` event moving a known card to `verify`
 - **THEN** the status line shows 1 waiting and the log has no new `state` entry
+
+### Requirement: No stuck connecting
+The app SHALL be connecting only during the 10 seconds after a launch, an address change or a loss while connected. An attempt made while not connected SHALL leave the app not connected unless it succeeds; if it fails, even after its stream opened, the reason SHALL be that failure's within 2 seconds, logged when it changes.
+
+Check: automated, with the stand-in, the status line and `connection` log entries.
+
+#### Scenario: Board list fails after the stream opens
+- **GIVEN** the app is not connected with reason `unreachable`, and the stand-in now answers the stream normally but `GET /api/v1/boards` with 404 and a JSON `error` body
+- **WHEN** the next attempt opens the stream
+- **THEN** within 2 seconds of the 404 the log has `state not-connected <address> not-kaban`, no `state connecting` entry is written, and the stand-in keeps receiving attempts on the retry schedule, every 10 seconds counted from each 404
+
+#### Scenario: Stream opens and closes at once
+- **GIVEN** the app is not connected, and the stand-in now sends the stream's response headers and closes the connection immediately, on every attempt
+- **WHEN** the app makes three attempts
+- **THEN** the status line never reads `Connecting`, reads `Not connected: can't reach <address>` within 2 seconds after each closure, and no `state connecting` or `state connected` entry is written
+
+### Requirement: No redirects
+The app SHALL NOT follow a redirect. A 3xx answer to any of its own requests SHALL count as an answer from something that is not a Kaban server (5xx answers: "Server errors count as unreachable"), and the app SHALL send no request to any host or port other than the configured one.
+
+Check: automated, with two stand-ins.
+
+#### Scenario: Redirected board list
+- **GIVEN** stand-in A, at the app's address, answers `GET /api/v1/boards` with 302 and `Location: http://127.0.0.1:<B>/api/v1/boards`, where stand-in B listens
+- **WHEN** the app connects
+- **THEN** stand-in B receives no request and the status line reads `Not connected: <address> is not a Kaban server`
+
+#### Scenario: Redirected page check
+- **GIVEN** the app is connected to stand-in A, which answers `GET /` with 302 to stand-in B
+- **WHEN** the board window opens
+- **THEN** stand-in B receives no request and the window shows the not-a-Kaban-server explanation
+
+### Requirement: Event stream line limit
+A line of the event stream longer than 1,048,576 bytes, not counting its line end, SHALL make the app close the stream, log `stream-line-too-long <address>`, and reconnect as after a lost connection, with a full read. Lines up to that length SHALL be accepted.
+
+Check: automated, with the stand-in sending long lines.
+
+#### Scenario: Line over the limit
+- **GIVEN** the app is connected
+- **WHEN** the stand-in sends a `data:` line of 1,048,577 bytes and no line end
+- **THEN** within 2 seconds the log has `stream-line-too-long <address>`, and the stand-in receives a new stream request and a full read
+
+#### Scenario: Line at the limit
+- **GIVEN** the app is connected with 0 waiting
+- **WHEN** the stand-in sends a comment line of exactly 1,048,576 bytes and then a valid event moving a card to `approve`
+- **THEN** the status line shows 1 waiting and no `stream-line-too-long` entry is written
+
+### Requirement: One running instance
+When the app is launched while a copy with the same bundle identifier is already running for the same user, the new copy SHALL bring the running one to the front and quit within 2 seconds, without sending any request.
+
+Check: automated, by the process list and the stand-in's recorded requests.
+
+#### Scenario: Launched twice
+- **GIVEN** the app is running and connected to the stand-in
+- **WHEN** a second copy is started with `open -n` on the installed app
+- **THEN** within 3 seconds exactly one Kaban process is running, and the stand-in has received no new stream request

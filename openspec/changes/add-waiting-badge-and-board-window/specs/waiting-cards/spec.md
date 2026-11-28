@@ -22,7 +22,7 @@ Check: automated, by the status line and `count` log entries.
 - **THEN** the status line shows 0 waiting
 
 ### Requirement: Full read on connecting
-On every successful connection the app SHALL read the board list and then every listed board's cards, and SHALL replace its set of waiting cards with the result of those reads, merged with any events received since the stream opened.
+A full read (the board list, then every listed board's cards) SHALL replace what the app holds: once all its requests are answered, the app SHALL hold exactly the boards and cards they listed, at the lanes and revisions listed, whatever was held before, adjusted only by "Events during a read". Boards and cards not listed SHALL be dropped. A read of one board's cards replaces that board's cards the same way.
 
 Check: automated, by the stand-in's recorded requests and the status line.
 
@@ -35,6 +35,21 @@ Check: automated, by the stand-in's recorded requests and the status line.
 - **GIVEN** the stand-in has no boards
 - **WHEN** the app connects
 - **THEN** the status line reads `Connected to <address>` with 0 waiting
+
+#### Scenario: Board no longer listed
+- **GIVEN** the app counted 2 waiting cards on board `beta` and 1 on `alpha`
+- **WHEN** the stand-in stops listing board `beta`, closes the stream, and the app reconnects
+- **THEN** the status line shows 1 waiting and the log has `count 1`
+
+#### Scenario: Card no longer listed
+- **GIVEN** the app counted 3 waiting cards on `alpha`
+- **WHEN** the stand-in stops listing one of them and the periodic re-read runs
+- **THEN** the status line shows 2 waiting
+
+#### Scenario: Server data replaced with lower revisions
+- **GIVEN** the app holds card `task-0001` on `alpha` in `approve` at revision 7, with 1 waiting
+- **WHEN** the stand-in's data is replaced so that it lists `task-0001` in `inbox` at revision 1, closes the stream, and the app reconnects
+- **THEN** the status line shows 0 waiting
 
 ### Requirement: Following moves
 For each `card.moved` event the app SHALL record the card's new lane and revision and update the count within 2 seconds of receiving it.
@@ -61,15 +76,30 @@ Check: automated, by the status line and `count` log entries after events from t
 - **WHEN** a card is created on `alpha` (an event entering `inbox` with `from` `null`)
 - **THEN** the count stays 1
 
-### Requirement: Revisions never go backwards
-The app SHALL keep, for each card, the state with the highest revision it has seen, from a read or an event. A read or event with a lower revision than the one held SHALL NOT change that card, and an event repeated with the same revision SHALL NOT count the card again.
+### Requirement: Events during a read
+An event received after the app requested a board's cards and before that answer arrived SHALL be applied on top of the answer when the answer does not list the card or lists it at a lower revision than the event's. Otherwise the answer stands. An event for a board the read did not list SHALL start a read of the board list.
 
-Check: automated, with the stand-in sending stale reads and repeated events.
+Check: automated, with the stand-in delaying a board's answer and sending events meanwhile.
 
-#### Scenario: Stale read after an event
-- **GIVEN** the app is connected and a card on `alpha` is in `inbox` at revision 1
-- **WHEN** the stand-in emits an event moving it to `approve` at revision 2, and the next read of `alpha` (after a reconnect) still shows it in `inbox` at revision 1
-- **THEN** the status line shows 1 waiting
+#### Scenario: A move during the read is kept
+- **GIVEN** the stand-in delays its answer to `GET /api/v1/boards/alpha/cards` by 2 seconds, and that answer lists card `task-0001` in `inbox` at revision 1
+- **WHEN** during the delay the stand-in emits an event moving `task-0001` to `approve` at revision 2
+- **THEN** once the answer has arrived the status line shows 1 waiting
+
+#### Scenario: An older event does not undo the read
+- **GIVEN** the stand-in delays its answer for `alpha` by 2 seconds, and that answer lists `task-0001` in `implement` at revision 3
+- **WHEN** during the delay the stand-in emits an event moving `task-0001` to `approve` at revision 2
+- **THEN** once the answer has arrived the status line shows 0 waiting
+
+### Requirement: Revisions never go backwards between events
+Between events, the app SHALL keep the state with the higher revision: an event with a lower revision than the one held for that card SHALL NOT change it, and an event repeated with the same revision SHALL NOT count the card again. A complete full read is not compared with what was held before it.
+
+Check: automated, with the stand-in sending older and repeated events.
+
+#### Scenario: Older event ignored
+- **GIVEN** the app is connected and holds a card on `alpha` in `verify` at revision 3
+- **WHEN** the stand-in sends an event moving it to `implement` at revision 2
+- **THEN** the status line still counts the card as waiting
 
 #### Scenario: Repeated event
 - **GIVEN** the app is connected with 0 waiting
