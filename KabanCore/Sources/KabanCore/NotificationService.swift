@@ -51,6 +51,8 @@ public struct BannerRequest: Equatable, Sendable {
     private let client: any NotificationCenterClient
     private let log: any ActivityLogSink
     private var ledger = BannerLedger()
+    /// What an earlier run left in Notification Centre, read once at launch for the sweep after the first answer.
+    private var leftovers: [DeliveredBanner] = []
     private var loggedPermission: NotificationPermissions?
     /// Counts address changes, so that a post still in progress when the address changes can be taken down.
     private var addressChanges = 0
@@ -132,6 +134,9 @@ public struct BannerRequest: Equatable, Sendable {
                 }
             case .withdraw(let ref):
                 remove(ledger.withdraw(ref))
+            case .keepLeftovers(let kept):
+                remove(ledger.cleanUpLeftovers(delivered: leftovers, kept: kept))
+                leftovers = []
             }
         }
     }
@@ -139,16 +144,23 @@ public struct BannerRequest: Equatable, Sendable {
     /// The address changed: every banner this app has in Notification Centre goes, before any request.
     public func withdrawAll() {
         addressChanges += 1
+        leftovers = []
         remove(ledger.withdrawAll())
     }
 
-    /// After the first overview answer since launch: removes what an earlier run left behind, and returns the
-    /// leftover card banners it keeps, for the store to hold as asks.
-    @discardableResult
-    public func cleanUpLeftovers(_ answer: LeftoverSweep) async -> Set<CardRef> {
-        let (removals, kept) = ledger.cleanUpLeftovers(delivered: await client.delivered(), answer: answer)
-        remove(removals)
-        return kept
+    /// At launch, before connecting: reads the banners an earlier run left, for the sweep after the first answer,
+    /// and returns their cards, which the supervisor decides on with that answer. Nothing if the address changed
+    /// meanwhile: every banner went with that change.
+    public func loadLeftovers() async -> Set<CardRef> {
+        let changesAtStart = addressChanges
+        let delivered = await client.delivered()
+        guard addressChanges == changesAtStart else { return [] }
+        leftovers = delivered
+        return Set(
+            delivered.compactMap {
+                if case .card(let ref) = $0 { return ref }
+                return nil
+            })
     }
 
     private func skipReason(bannersOn: Bool) async -> SkipReason? {

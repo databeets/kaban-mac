@@ -32,47 +32,62 @@ private func ref(_ board: String, _ id: String) -> CardRef {
         #expect(ledger.posted.isEmpty)
     }
 
-    private func sweep(asking: [CardRef] = [], listed: [CardRef] = [], complete: Bool = true) -> LeftoverSweep {
-        LeftoverSweep(asking: Set(asking), listed: Set(listed + asking), isComplete: complete)
-    }
-
     @Test func leftoversAtLaunch() {
         var ledger = BannerLedger()
-        let (removals, kept) = ledger.cleanUpLeftovers(
+        let removals = ledger.cleanUpLeftovers(
             delivered: [.card(ref("alpha", "task-0007")), .card(ref("alpha", "task-0008")), .summary],
-            answer: sweep(asking: [ref("alpha", "task-0008")]))
+            kept: [ref("alpha", "task-0008")])
         #expect(removals.map(\.entry.message) == ["withdrawn alpha/task-0007", "withdrawn-summary"])
-        #expect(kept == [ref("alpha", "task-0008")])
         #expect(ledger.posted == [ref("alpha", "task-0008")])
         #expect(ledger.withdraw(ref("alpha", "task-0008")).map(\.entry.message) == ["withdrawn alpha/task-0008"])
-        let again = ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0009"))], answer: sweep())
-        #expect(again.removals.isEmpty && again.kept.isEmpty)
-    }
-
-    /// Spec `question-banners`, "Leftover banners at launch" and "Leftover banner beyond a cut first read": a cut
-    /// first answer withdraws the leftovers it lists without asking, and keeps those it does not list.
-    @Test func leftoversBeyondACutFirstAnswer() {
-        var ledger = BannerLedger()
-        let (removals, kept) = ledger.cleanUpLeftovers(
-            delivered: [
-                .card(ref("alpha", "task-0600")), .card(ref("alpha", "task-0007")), .card(ref("alpha", "task-0008")),
-                .summary,
-            ],
-            answer: sweep(
-                asking: [ref("alpha", "task-0008")], listed: [ref("alpha", "task-0007")], complete: false))
-        #expect(removals.map(\.entry.message) == ["withdrawn alpha/task-0007", "withdrawn-summary"])
-        #expect(kept == [ref("alpha", "task-0600"), ref("alpha", "task-0008")])
-        #expect(ledger.posted == kept)
+        #expect(ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0009"))], kept: []).isEmpty)
     }
 
     @Test func leftoverCleanupKeepsThisRunsBanners() {
         var ledger = BannerLedger()
         ledger.didPost(ref("alpha", "task-0001"))
         ledger.didPostSummary([ref("alpha", "task-0002")])
-        let (removals, kept) = ledger.cleanUpLeftovers(
-            delivered: [.card(ref("alpha", "task-0001")), .summary], answer: sweep())
-        #expect(removals.isEmpty)
-        #expect(kept.isEmpty)
+        #expect(ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0001")), .summary], kept: []).isEmpty)
+    }
+
+    /// An address change drops a sweep not done yet: the earlier run's banners went with it.
+    @Test func noSweepAfterAnAddressChange() {
+        var ledger = BannerLedger()
+        _ = ledger.withdrawAll()
+        #expect(
+            ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0008"))], kept: [ref("alpha", "task-0008")])
+                .isEmpty)
+        #expect(ledger.posted.isEmpty)
+    }
+}
+
+/// Spec `question-banners`, "Leftover banners at launch" and "Leftover banner beyond a cut first read": which
+/// leftovers the first answer keeps, judged by the answer's own completeness.
+@Suite struct LeftoverSweepTests {
+    private func entry(_ id: String, _ lane: Lane) -> OverviewEntry {
+        OverviewEntry(
+            id: id, board: "alpha", title: "T", lane: lane, laneRevision: 1, openQuestions: [], boardName: "A",
+            laneName: lane.rawValue)
+    }
+
+    @Test func aCompleteAnswerKeepsOnlyTheAskingCards() {
+        let answer = OverviewAnswer(
+            lastEvent: nil, count: 2, entries: [entry("task-0008", .needsInput), entry("task-0007", .approve)])
+        let sweep = LeftoverSweep(answer)
+        #expect(sweep.isComplete)
+        #expect(
+            sweep.kept([ref("alpha", "task-0007"), ref("alpha", "task-0008"), ref("alpha", "task-0600")])
+                == [ref("alpha", "task-0008")])
+    }
+
+    @Test func aCutAnswerAlsoKeepsWhatItDoesNotList() {
+        let answer = OverviewAnswer(
+            lastEvent: nil, count: 600, entries: [entry("task-0008", .needsInput), entry("task-0007", .approve)])
+        let sweep = LeftoverSweep(answer)
+        #expect(!sweep.isComplete)
+        #expect(
+            sweep.kept([ref("alpha", "task-0007"), ref("alpha", "task-0008"), ref("alpha", "task-0600")])
+                == [ref("alpha", "task-0008"), ref("alpha", "task-0600")])
     }
 }
 

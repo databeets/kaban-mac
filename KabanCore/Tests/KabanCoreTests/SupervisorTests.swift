@@ -1246,6 +1246,7 @@ private func isBoardRequest(_ path: String) -> Bool {
                     case .withdraw(let ref): "withdraw \(ref)"
                     case .post(let card): "post \(card.ref)"
                     case .summary: "summary"
+                    case .keepLeftovers: "keep"
                     }
                 } == ["withdraw alpha/task-0007", "post alpha/task-0007"]
             })

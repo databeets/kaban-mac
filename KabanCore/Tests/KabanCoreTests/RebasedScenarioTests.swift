@@ -28,6 +28,9 @@ private func posted(_ h: Harness) -> [CardRef] {
     }
 }
 
+private let allowed = NotificationPermissions(
+    authorization: .authorized, alert: .enabled, sound: .enabled, badge: .enabled)
+
 private func padded(_ number: Int) -> String {
     "task-" + String(repeating: "0", count: max(0, 4 - String(number).count)) + String(number)
 }
@@ -192,24 +195,21 @@ private func padded(_ number: Int) -> String {
     /// Spec `question-banners`, "Leftover banner beyond a cut first read": the leftover of a card the first answer
     /// does not list stays, is held as an ask, and is withdrawn once an answer lists every card it counts.
     @MainActor @Test func leftoverBannerBeyondACutFirstRead() async {
-        let center = FakeNotificationCenter(
-            NotificationPermissions(authorization: .authorized, alert: .enabled, sound: .enabled, badge: .enabled))
-        center.deliveredBanners = [.card(ref("task-0600"))]
+        let center = FakeNotificationCenter(allowed)
+        center.deliveredBanners = [.card(ref("task-0600")), .summary]
         let log = RecordingLogSink()
         let service = NotificationService(client: center, log: log)
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
         let waiting = (1...520).map { card(padded(1000 + $0), .approve) }
         h.transport.setCards("alpha", waiting + [card("task-0600", .implement, 4)])
+        await h.supervisor.setLeftovers(await service.loadLeftovers(), of: .standard)
         await h.start()
         #expect(await h.connected())
         #expect(h.count() == 520)
-        let sweep = h.last!.leftoverSweep
-        #expect(!sweep.isComplete)
-        let kept = await service.cleanUpLeftovers(sweep)
-        #expect(kept == [ref("task-0600")])
-        await h.supervisor.holdLeftovers(kept, of: .standard)
-        #expect(!log.messages.contains("withdrawn alpha/task-0600"))
+        #expect(h.banners == [.keepLeftovers([ref("task-0600")])])
+        await service.perform(h.banners, bannersOn: true)
+        #expect(log.messages == ["withdrawn-summary"])
         for index in 1...20 { h.transport.moveWithEvent("alpha", padded(1000 + index), to: .archive) }
         var withdrawn = false
         for _ in 0..<50 where !withdrawn {
@@ -218,9 +218,54 @@ private func padded(_ number: Int) -> String {
         }
         #expect(withdrawn)
         #expect(h.count() == 500)
-        await service.perform(h.banners, bannersOn: true)
+        await service.perform(Array(h.banners.dropFirst()), bannersOn: true)
         #expect(log.messages.filter { $0 == "withdrawn alpha/task-0600" }.count == 1)
+        #expect(h.banners.filter { $0 == .withdraw(ref("task-0600")) }.count == 1)
         #expect(!posted(h).contains(ref("task-0600")))
+        await h.stop()
+    }
+
+    /// A first answer that is cut and leaves out the leftover's card, with an event during that read, so that the
+    /// next read follows at once and lists the card asking: the sweep is part of the first answer's handling, so
+    /// the card is held before that second answer is applied, and no banner is posted for it again.
+    @Test func aSecondAnswerRightAfterTheFirstDoesNotPostAKeptLeftover() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        let listed = (1...500).map { card(padded(1000 + $0), .approve) }
+        h.transport.setCards("alpha", listed + [card("task-0600", .needsInput, 3)])
+        await h.supervisor.setLeftovers([ref("task-0600")], of: .standard)
+        h.transport.delayRead(overviewTarget, .seconds(2))
+        await h.start()
+        #expect(await eventually { h.transport.overviewRequests.count == 1 })
+        // During the first read: a listed card leaves, with an event; the held answer was made before it.
+        h.transport.moveWithEvent("alpha", padded(1001), to: .archive)
+        h.transport.delayRead(overviewTarget, nil)
+        await settle()
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
+        #expect(await eventually { h.transport.overviewRequests.count == 2 && h.count() == 500 })
+        #expect(h.last!.waiting.contains { $0.ref.card == "task-0600" })
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
+        #expect(h.banners == [.keepLeftovers([ref("task-0600")])])
+        await h.stop()
+    }
+
+    /// The mirror: a complete second answer right after the first, without the card, withdraws it once, then.
+    @Test func aSecondCompleteAnswerWithdrawsAKeptLeftoverOnce() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        let listed = (1...501).map { card(padded(1000 + $0), .approve) }
+        h.transport.setCards("alpha", listed + [card("task-0600", .implement, 3)])
+        await h.supervisor.setLeftovers([ref("task-0600")], of: .standard)
+        h.transport.delayRead(overviewTarget, .seconds(2))
+        await h.start()
+        #expect(await eventually { h.transport.overviewRequests.count == 1 })
+        h.transport.moveWithEvent("alpha", padded(1001), to: .archive)
+        h.transport.delayRead(overviewTarget, nil)
+        await settle()
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
+        #expect(await eventually { h.transport.overviewRequests.count == 2 && h.count() == 500 })
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
+        #expect(h.banners == [.keepLeftovers([ref("task-0600")]), .withdraw(ref("task-0600"))])
         await h.stop()
     }
 
@@ -230,9 +275,11 @@ private func padded(_ number: Int) -> String {
         h.transport.setBoards([("alpha", "Alpha")])
         let listed = (1...500).map { card(padded(1000 + $0), .approve) }
         h.transport.setCards("alpha", listed + [card("task-0600", .needsInput, 3)])
+        await h.supervisor.setLeftovers([ref("task-0600")], of: .standard)
         await h.start()
         #expect(await h.connected())
-        await h.supervisor.holdLeftovers([ref("task-0600")], of: .standard)
+        #expect(h.count() == 501)
+        #expect(!h.last!.waiting.contains { $0.ref.card == "task-0600" })
         h.transport.moveWithEvent("alpha", padded(1001), to: .archive)
         #expect(await eventually { h.count() == 500 && h.last!.waiting.contains { $0.ref.card == "task-0600" } })
         await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
@@ -240,11 +287,78 @@ private func padded(_ number: Int) -> String {
         await h.stop()
     }
 
+    /// A held leftover stays held across a reconnect: the read after it, listing the card asking, posts nothing,
+    /// and a later complete answer without it withdraws it.
+    @Test func aKeptLeftoverAcrossAReconnect() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        let listed = (1...500).map { card(padded(1000 + $0), .approve) }
+        h.transport.setCards("alpha", listed + [card("task-0600", .needsInput, 3)])
+        await h.supervisor.setLeftovers([ref("task-0600")], of: .standard)
+        await h.start()
+        #expect(await h.connected())
+        #expect(!h.last!.waiting.contains { $0.ref.card == "task-0600" })
+        h.transport.move("alpha", padded(1001), to: .archive)
+        h.transport.closeStreams()
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
+        #expect(await eventually { h.last?.phase == .connected && h.count() == 500 })
+        #expect(h.messages.filter { $0 == "reread connect" }.count == 2)
+        #expect(h.last!.waiting.contains { $0.ref.card == "task-0600" })
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(100))
+        #expect(!posted(h).contains(ref("task-0600")))
+        h.transport.moveWithEvent("alpha", "task-0600", to: .implement)
+        #expect(await h.advance { h.banners.contains(.withdraw(ref("task-0600"))) })
+        await h.stop()
+    }
+
+    /// An address change forgets the held leftovers and the sweep: the new server's card of the same name is its
+    /// own, and gets a banner when it asks; leftovers handed over for the old address are ignored.
+    @Test func leftoversAcrossAnAddressChange() async throws {
+        let clock = ManualClock()
+        let a = FakeTransport(clock: clock)
+        a.setBoards([("alpha", "Alpha")])
+        a.setCards("alpha", (1...500).map { card(padded(1000 + $0), .approve) } + [card("task-0600", .needsInput)])
+        let b = FakeTransport(clock: clock)
+        b.setBoards([("alpha", "Alpha")])
+        let addressB = try #require(ServerAddress(parsing: "http://localhost:4999"))
+        let banners = Locked<[BannerAction]>([])
+        let last = Locked<ConnectionSnapshot?>(nil)
+        let supervisor = ConnectionSupervisor(
+            address: .standard, clock: clock, log: RecordingLogSink(),
+            makeClient: { address in
+                KabanClient(address: address, transport: address == addressB ? b : a, clock: clock)
+            },
+            onSnapshot: { snapshot in last.withLock { $0 = snapshot } },
+            onBanners: { _, actions in banners.withLock { $0 += actions } })
+        await supervisor.setLeftovers([ref("task-0600")], of: .standard)
+        await supervisor.start()
+        #expect(await eventually { last.withLock { $0?.phase } == .connected })
+        #expect(banners.withLock { $0 } == [.keepLeftovers([ref("task-0600")])])
+        await supervisor.changeAddress(addressB)
+        await supervisor.setLeftovers([ref("task-0600")], of: .standard)
+        #expect(await eventually { last.withLock { $0?.phase == .connected && $0?.address == addressB } })
+        b.moveWithEvent("alpha", "task-0600", to: .needsInput)
+        var postedOnB = false
+        for _ in 0..<30 where !postedOnB {
+            await clock.advance(by: .milliseconds(100))
+            postedOnB = banners.withLock {
+                $0.contains { if case .post(let c) = $0 { c.ref == ref("task-0600") } else { false } }
+            }
+        }
+        #expect(postedOnB)
+        #expect(banners.withLock { $0.filter { if case .keepLeftovers = $0 { true } else { false } }.count } == 1)
+        await supervisor.stop()
+    }
+
     /// Leftovers handed over for another address are not held.
     @Test func leftoversOfAnotherAddressAreNotHeld() async throws {
-        let h = await connectedHarness()
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha project")])
         let other = try #require(ServerAddress(parsing: "http://localhost:4999"))
-        await h.supervisor.holdLeftovers([ref("task-0600")], of: other)
+        await h.supervisor.setLeftovers([ref("task-0600")], of: other)
+        await h.start()
+        #expect(await h.connected())
+        #expect(h.banners.isEmpty)
         h.transport.moveWithEvent("alpha", "task-0600", to: .needsInput)
         #expect(await h.advance { posted(h) == [ref("task-0600")] })
         await h.stop()

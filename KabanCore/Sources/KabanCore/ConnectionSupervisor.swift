@@ -40,6 +40,8 @@ public actor ConnectionSupervisor {
     private var address: ServerAddress
     private var client: KabanClient
     private var store = WaitingStore()
+    /// The earlier run's leftover banners, until the first answer after launch has decided on them.
+    private var leftovers: Set<CardRef>?
     private var batcher = BannerBatcher()
     private var phase: ConnectionPhase = .connecting
     private var isCurrent = false
@@ -117,6 +119,7 @@ public actor ConnectionSupervisor {
         address = newAddress
         client = makeClient(newAddress)
         store.reset()
+        leftovers = nil
         batcher = BannerBatcher()
         batchTimer?.cancel()
         batchTimer = nil
@@ -133,11 +136,13 @@ public actor ConnectionSupervisor {
         }
     }
 
-    /// The leftover banners of an earlier run that the sweep after the first answer kept for `server`: held as
-    /// asks, so that a later answer posts none of them again and withdraws each once it ends.
-    public func holdLeftovers(_ refs: Set<CardRef>, of server: ServerAddress) {
-        guard server == address else { return }
-        store.holdLeftovers(refs)
+    /// The cards of the banners an earlier run left for `server`, read before `start`. The first answer decides on
+    /// them as part of its own handling, before any later answer can be applied: those it keeps are held as asks
+    /// and handed to the app with `keepLeftovers` (spec `question-banners`, "Leftover banners at launch"). Ignored
+    /// for another address, or once that answer has been applied.
+    public func setLeftovers(_ refs: Set<CardRef>, of server: ServerAddress) {
+        guard server == address, !store.isLive else { return }
+        leftovers = refs
     }
 
     /// Stops everything; used when the app quits and in tests.
@@ -267,7 +272,14 @@ public actor ConnectionSupervisor {
         // When the stream's end and the answer are both there, the end comes first: the attempt is lost, and its
         // answer is not applied.
         guard streamOpen, !stream.hasEnded else { throw StreamEnded() }
+        let baseline = !store.isLive
         handle(store.apply(answer))
+        if baseline, let refs = leftovers {
+            leftovers = nil
+            let kept = LeftoverSweep(answer).kept(refs)
+            store.holdLeftovers(kept)
+            emit([.keepLeftovers(kept)])
+        }
         publish()
         if let next = scheduler.answered(lastEvent: answer.lastEvent) { reads?.yield(next) }
         restartInterval(current)

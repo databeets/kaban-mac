@@ -120,12 +120,6 @@ public struct ConnectionSnapshot: Sendable, Equatable {
         Set(listedCards.filter(\.asks).map(\.ref))
     }
 
-    /// What the sweep of leftover banners at launch needs of the answer this snapshot shows.
-    public var leftoverSweep: LeftoverSweep {
-        LeftoverSweep(
-            asking: askingCards, listed: Set(listedCards.map(\.ref)), isComplete: count <= listedCards.count)
-    }
-
     /// The heading for cards that are not current: `Last known: N waiting (not connected)`.
     public var lastKnownHeading: String {
         "Last known: \(count) waiting (not connected)"

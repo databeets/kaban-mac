@@ -60,32 +60,29 @@ public struct BannerLedger: Sendable {
         return removals
     }
 
-    /// The address changed: every banner goes.
+    /// The address changed: every banner goes, and a sweep of leftovers not done yet is dropped, since the
+    /// earlier run's banners went too.
     public mutating func withdrawAll() -> [BannerRemoval] {
         posted = []
         summary = nil
+        cleanedLeftovers = true
         return [.all]
     }
 
-    /// After the first overview answer since launch (spec `question-banners`, "Leftover banners at launch"):
-    /// removes every summary an earlier run left, and every card banner it left whose card that answer lists
-    /// without asking or, when the answer lists every card it counts, does not list. The other leftover card banners
-    /// stay, are withdrawn later like this run's, and are returned, so that the store holds them as asks. Runs once
-    /// per launch.
-    public mutating func cleanUpLeftovers(delivered: [DeliveredBanner], answer: LeftoverSweep)
-        -> (removals: [BannerRemoval], kept: Set<CardRef>)
-    {
-        guard !cleanedLeftovers else { return ([], []) }
+    /// The sweep after the first overview answer since launch (spec `question-banners`, "Leftover banners at
+    /// launch"): the leftover card banners in `kept` stay and are withdrawn later like this run's; every other card
+    /// banner and every summary an earlier run left is removed. Which stay is decided with that answer
+    /// (`LeftoverSweep`). Runs once per launch, and not after an address change.
+    public mutating func cleanUpLeftovers(delivered: [DeliveredBanner], kept: Set<CardRef>) -> [BannerRemoval] {
+        guard !cleanedLeftovers else { return [] }
         cleanedLeftovers = true
         var removals: [BannerRemoval] = []
-        var kept: Set<CardRef> = []
         for banner in delivered {
             switch banner {
             case .card(let ref):
                 if posted.contains(ref) { continue }
-                if answer.asking.contains(ref) || !(answer.listed.contains(ref) || answer.isComplete) {
+                if kept.contains(ref) {
                     posted.insert(ref)
-                    kept.insert(ref)
                 } else {
                     removals.append(.card(ref))
                 }
@@ -93,22 +90,28 @@ public struct BannerLedger: Sendable {
                 if summary == nil { removals.append(.summary) }
             }
         }
-        return (removals, kept)
+        return removals
     }
 }
 
-/// What the leftover-banner sweep needs of the first overview answer after a launch.
+/// Which leftover card banners of an earlier run the first overview answer after a launch keeps (spec
+/// `question-banners`, "Leftover banners at launch"): those it lists asking, and, when it lists fewer cards than it
+/// counts, those it does not list. The answer's own judgement of completeness (`OverviewAnswer.isComplete`) decides.
 public struct LeftoverSweep: Equatable, Sendable {
     /// The listed cards that ask for an answer.
-    public var asking: Set<CardRef>
+    public let asking: Set<CardRef>
     /// Every listed card.
-    public var listed: Set<CardRef>
+    public let listed: Set<CardRef>
     /// The answer lists every card it counts.
-    public var isComplete: Bool
+    public let isComplete: Bool
 
-    public init(asking: Set<CardRef>, listed: Set<CardRef>, isComplete: Bool) {
-        self.asking = asking
-        self.listed = listed
-        self.isComplete = isComplete
+    public init(_ answer: OverviewAnswer) {
+        asking = Set(answer.entries.filter(\.asks).map(\.ref))
+        listed = Set(answer.entries.map(\.ref))
+        isComplete = answer.isComplete
+    }
+
+    public func kept(_ leftovers: Set<CardRef>) -> Set<CardRef> {
+        leftovers.filter { asking.contains($0) || !(listed.contains($0) || isComplete) }
     }
 }
