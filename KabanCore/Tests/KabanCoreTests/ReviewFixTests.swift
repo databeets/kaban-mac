@@ -32,23 +32,47 @@ private func ref(_ board: String, _ id: String) -> CardRef {
         #expect(ledger.posted.isEmpty)
     }
 
+    private func sweep(asking: [CardRef] = [], listed: [CardRef] = [], complete: Bool = true) -> LeftoverSweep {
+        LeftoverSweep(asking: Set(asking), listed: Set(listed + asking), isComplete: complete)
+    }
+
     @Test func leftoversAtLaunch() {
         var ledger = BannerLedger()
-        let removals = ledger.cleanUpLeftovers(
+        let (removals, kept) = ledger.cleanUpLeftovers(
             delivered: [.card(ref("alpha", "task-0007")), .card(ref("alpha", "task-0008")), .summary],
-            questions: [ref("alpha", "task-0008")])
+            answer: sweep(asking: [ref("alpha", "task-0008")]))
         #expect(removals.map(\.entry.message) == ["withdrawn alpha/task-0007", "withdrawn-summary"])
+        #expect(kept == [ref("alpha", "task-0008")])
         #expect(ledger.posted == [ref("alpha", "task-0008")])
         #expect(ledger.withdraw(ref("alpha", "task-0008")).map(\.entry.message) == ["withdrawn alpha/task-0008"])
-        #expect(ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0009"))], questions: []).isEmpty)
+        let again = ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0009"))], answer: sweep())
+        #expect(again.removals.isEmpty && again.kept.isEmpty)
+    }
+
+    /// Spec `question-banners`, "Leftover banners at launch" and "Leftover banner beyond a cut first read": a cut
+    /// first answer withdraws the leftovers it lists without asking, and keeps those it does not list.
+    @Test func leftoversBeyondACutFirstAnswer() {
+        var ledger = BannerLedger()
+        let (removals, kept) = ledger.cleanUpLeftovers(
+            delivered: [
+                .card(ref("alpha", "task-0600")), .card(ref("alpha", "task-0007")), .card(ref("alpha", "task-0008")),
+                .summary,
+            ],
+            answer: sweep(
+                asking: [ref("alpha", "task-0008")], listed: [ref("alpha", "task-0007")], complete: false))
+        #expect(removals.map(\.entry.message) == ["withdrawn alpha/task-0007", "withdrawn-summary"])
+        #expect(kept == [ref("alpha", "task-0600"), ref("alpha", "task-0008")])
+        #expect(ledger.posted == kept)
     }
 
     @Test func leftoverCleanupKeepsThisRunsBanners() {
         var ledger = BannerLedger()
         ledger.didPost(ref("alpha", "task-0001"))
         ledger.didPostSummary([ref("alpha", "task-0002")])
-        let removals = ledger.cleanUpLeftovers(delivered: [.card(ref("alpha", "task-0001")), .summary], questions: [])
+        let (removals, kept) = ledger.cleanUpLeftovers(
+            delivered: [.card(ref("alpha", "task-0001")), .summary], answer: sweep())
         #expect(removals.isEmpty)
+        #expect(kept.isEmpty)
     }
 }
 

@@ -28,7 +28,7 @@ private func liveStore(_ entries: [OverviewEntry] = []) -> WaitingStore {
 }
 
 @Suite struct WaitingSetTests {
-    /// Spec `waiting-cards`, "Count across boards and workflows": the count is the answer's.
+    /// Spec `waiting-cards`, "Count across boards and lanes": the count is the answer's.
     @Test func theCountIsTheAnswers() {
         let store = liveStore([
             entry("alpha", "task-0002", .approve), entry("alpha", "task-0003", .verify),
@@ -227,6 +227,45 @@ private func liveStore(_ entries: [OverviewEntry] = []) -> WaitingStore {
         #expect(store.asks[ref("alpha", "task-0007")] == 3)
         // A complete answer that does not list it ends it.
         #expect(store.apply(answer([])) == [.withdraw(ref("alpha", "task-0007"))])
+    }
+
+    /// Spec `question-banners`, "Asking beyond a cut first read": a card asking already at launch but beyond the
+    /// cut of the first answer gets a banner when a later answer lists it.
+    @Test func askingBeyondACutFirstRead() {
+        let listed = (1...500).map { entry("alpha", "task-\(1000 + $0)", .approve) }
+        var store = WaitingStore()
+        #expect(store.apply(answer(listed, count: 501)).isEmpty)
+        let later = Array(listed.dropFirst()) + [entry("alpha", "task-0600", .needsInput, 2)]
+        #expect(store.apply(answer(later)) == [.post(ref("alpha", "task-0600"))])
+    }
+
+    /// Spec `question-banners`, "Leftover banners at launch": a leftover banner the sweep kept is held as an ask
+    /// of unknown `lane_revision`, matched once by whatever revision the card is listed asking under.
+    @Test func aKeptLeftoverIsHeldAsAnAsk() {
+        var store = WaitingStore()
+        store.holdLeftovers([ref("alpha", "task-0001")])
+        #expect(store.asks.isEmpty)
+        let listed = (1...500).map { entry("beta", "task-\(1000 + $0)", .approve) }
+        _ = store.apply(answer(listed, count: 520))
+        store.holdLeftovers([ref("alpha", "task-0600"), ref("alpha", "task-0601")])
+        // Listed asking under any revision: no banner; then the usual rules.
+        #expect(store.apply(answer(listed + [entry("alpha", "task-0601", .needsInput, 7)], count: 520)).isEmpty)
+        #expect(store.asks[ref("alpha", "task-0601")] == 7)
+        #expect(store.asks[ref("alpha", "task-0600")] == .some(nil))
+        // Still cut and unlisted: kept. A complete answer that does not list them: both withdrawn.
+        #expect(store.apply(answer(listed, count: 600)).isEmpty)
+        #expect(
+            store.apply(answer(Array(listed.prefix(3))))
+                == [.withdraw(ref("alpha", "task-0600")), .withdraw(ref("alpha", "task-0601"))])
+    }
+
+    /// A held leftover listed without asking is withdrawn, even by a cut answer.
+    @Test func aKeptLeftoverListedWithoutAskingIsWithdrawn() {
+        var store = liveStore([])
+        store.holdLeftovers([ref("alpha", "task-0600")])
+        #expect(
+            store.apply(answer([entry("alpha", "task-0600", .approve)], count: 900))
+                == [.withdraw(ref("alpha", "task-0600"))])
     }
 
     /// A cut answer that lists the card without its ask still ends that ask.

@@ -115,9 +115,15 @@ public struct ConnectionSnapshot: Sendable, Equatable {
     /// How many cards the menu and the board window's list show.
     public static let listedAtMost = 10
 
-    /// The listed cards that ask for an answer, for the sweep of leftover banners at launch.
+    /// The listed cards that ask for an answer.
     public var askingCards: Set<CardRef> {
         Set(listedCards.filter(\.asks).map(\.ref))
+    }
+
+    /// What the sweep of leftover banners at launch needs of the answer this snapshot shows.
+    public var leftoverSweep: LeftoverSweep {
+        LeftoverSweep(
+            asking: askingCards, listed: Set(listedCards.map(\.ref)), isComplete: count <= listedCards.count)
     }
 
     /// The heading for cards that are not current: `Last known: N waiting (not connected)`.

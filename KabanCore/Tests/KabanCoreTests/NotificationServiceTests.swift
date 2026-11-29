@@ -192,7 +192,8 @@ private func waiting(_ id: String) -> WaitingCard {
         center.deliveredBanners = [.card(ref), .card(CardRef(board: "alpha", card: "task-0007"))]
         let log = RecordingLogSink()
         let service = NotificationService(client: center, log: log)
-        await service.cleanUpLeftovers(questions: [ref])
+        let kept = await service.cleanUpLeftovers(LeftoverSweep(asking: [ref], listed: [ref], isComplete: true))
+        #expect(kept == [ref])
         #expect(log.messages == ["withdrawn alpha/task-0007"])
         await service.perform([.withdraw(ref)], bannersOn: true)
         #expect(log.messages == ["withdrawn alpha/task-0007", "withdrawn alpha/task-0008"])

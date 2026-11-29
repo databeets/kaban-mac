@@ -142,9 +142,13 @@ public struct BannerRequest: Equatable, Sendable {
         remove(ledger.withdrawAll())
     }
 
-    /// After the first complete full read since launch: removes what an earlier run left behind.
-    public func cleanUpLeftovers(questions: Set<CardRef>) async {
-        remove(ledger.cleanUpLeftovers(delivered: await client.delivered(), questions: questions))
+    /// After the first overview answer since launch: removes what an earlier run left behind, and returns the
+    /// leftover card banners it keeps, for the store to hold as asks.
+    @discardableResult
+    public func cleanUpLeftovers(_ answer: LeftoverSweep) async -> Set<CardRef> {
+        let (removals, kept) = ledger.cleanUpLeftovers(delivered: await client.delivered(), answer: answer)
+        remove(removals)
+        return kept
     }
 
     private func skipReason(bannersOn: Bool) async -> SkipReason? {

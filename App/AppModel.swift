@@ -103,8 +103,12 @@ import Observation
         if phaseChanged { board.connectionChanged() }
         if next.hasRead && next.isConnected && !cleanedLeftovers {
             cleanedLeftovers = true
-            let questions = next.askingCards
-            Task { await notifications.cleanUpLeftovers(questions: questions) }
+            let sweep = next.leftoverSweep
+            let server = next.address
+            Task {
+                let kept = await notifications.cleanUpLeftovers(sweep)
+                await supervisor.holdLeftovers(kept, of: server)
+            }
         }
         // After each successful connection, whether or not banners are on, since the Dock badge needs the
         // permission (spec `question-banners`, "Asking for permission"). Once answered, nothing is asked again.

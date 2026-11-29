@@ -133,6 +133,13 @@ public actor ConnectionSupervisor {
         }
     }
 
+    /// The leftover banners of an earlier run that the sweep after the first answer kept for `server`: held as
+    /// asks, so that a later answer posts none of them again and withdraws each once it ends.
+    public func holdLeftovers(_ refs: Set<CardRef>, of server: ServerAddress) {
+        guard server == address else { return }
+        store.holdLeftovers(refs)
+    }
+
     /// Stops everything; used when the app quits and in tests.
     public func stop() {
         cancelRun()

@@ -44,8 +44,10 @@ public struct WaitingStore: Sendable {
     /// False until the first answer after launch or an address change sets the baseline.
     public private(set) var isLive = false
     /// The asks accounted for, by card, with the `lane_revision` they were seen at. Kept through an outage, and
-    /// for cards a cut answer does not list.
-    public private(set) var asks: [CardRef: Int] = [:]
+    /// for cards a cut answer does not list. A `nil` revision is a banner an earlier run left that is held as an
+    /// ask: it matches whatever `lane_revision` the card is next listed asking under, once (design, "Asks and
+    /// banner decisions").
+    public private(set) var asks: [CardRef: Int?] = [:]
 
     public init() {}
 
@@ -73,13 +75,13 @@ public struct WaitingStore: Sendable {
         waitingCards = cards.filter(\.asks) + cards.filter { !$0.asks }
 
         var listed: Set<CardRef> = []
-        var next: [CardRef: Int] = [:]
+        var next: [CardRef: Int?] = [:]
         var decisions: [BannerDecision] = []
         for entry in answer.entries where listed.insert(entry.ref).inserted && entry.asks {
-            next[entry.ref] = entry.laneRevision
+            next.updateValue(entry.laneRevision, forKey: entry.ref)
             guard !baseline else { continue }
             if let held = asks[entry.ref] {
-                if held == entry.laneRevision { continue }
+                if held == nil || held == entry.laneRevision { continue }
                 decisions.append(.withdraw(entry.ref))
             }
             decisions.append(.post(entry.ref))
@@ -89,10 +91,18 @@ public struct WaitingStore: Sendable {
             if listed.contains(ref) || answer.isComplete {
                 decisions.append(.withdraw(ref))
             } else {
-                next[ref] = revision
+                next.updateValue(revision, forKey: ref)
             }
         }
         asks = next
         return decisions
+    }
+
+    /// The leftover banners the sweep after the first answer kept (spec `question-banners`, "Leftover banners at
+    /// launch"): each card not held yet is held as an ask of unknown `lane_revision`, so that a later answer listing
+    /// it asking posts nothing, and one that ends it withdraws it. Only after the first answer.
+    public mutating func holdLeftovers(_ refs: Set<CardRef>) {
+        guard isLive else { return }
+        for ref in refs where asks[ref] == nil { asks.updateValue(nil, forKey: ref) }
     }
 }
