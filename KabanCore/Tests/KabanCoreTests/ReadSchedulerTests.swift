@@ -108,7 +108,7 @@ private func connected(lastEvent: String?) -> ReadScheduler {
         #expect(reads == 2)
     }
 
-    /// Spec `waiting-cards`, "The interval waits for an open read": an interval falling due while a read is open
+    /// Spec `waiting-cards`, "The interval adds no read during an open read": an interval falling due while a read is open
     /// is dropped, since that read's answer restarts the 60 seconds.
     @Test func theIntervalWaitsForAnOpenRead() {
         var scheduler = connected(lastEvent: e1)

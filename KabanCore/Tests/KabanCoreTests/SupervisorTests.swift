@@ -9,7 +9,7 @@ private func isBoardRequest(_ path: String) -> Bool {
 }
 
 @Suite struct SupervisorAttemptTests {
-    /// Spec `waiting-cards`, "One read on connecting".
+    /// Spec `waiting-cards`, "Every board is read".
     @Test func streamFirstThenOneOverviewRead() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha"), ("beta", "Beta"), ("gamma", "Gamma")])
@@ -75,7 +75,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         await h.stop()
     }
 
-    /// Spec `waiting-cards`, "Count across boards and workflows".
+    /// Spec `waiting-cards`, "Count across boards and lanes".
     @Test func countAcrossBoardsAndWorkflows() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
@@ -439,10 +439,11 @@ private func isBoardRequest(_ path: String) -> Bool {
         await h.stop()
     }
 
+    /// Spec `server-connection`, "Stream opens and closes at once": every overview answer held 2 seconds.
     @Test func streamClosingAtOnceReturnsToNotConnected() async {
         let h = await notConnectedHarness()
         h.transport.overrideStream(.body(200, "text/event-stream", ""))
-        h.transport.delayRead(overviewTarget, .seconds(1))
+        h.transport.delayRead(overviewTarget, .seconds(2))
         let before = h.messages.count
         await h.clock.advance(by: .seconds(120), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.unreachable))
@@ -643,7 +644,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         await h.stop()
     }
 
-    /// Spec `waiting-cards`, "Server data replaced".
+    /// Spec `waiting-cards`, "Server data replaced with lower revisions".
     @Test func serverDataReplaced() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])

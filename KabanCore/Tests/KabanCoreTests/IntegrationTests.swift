@@ -418,6 +418,36 @@ final class LoopbackServer: @unchecked Sendable {
         other.stop()
     }
 
+    /// Spec `server-connection`, "Redirected board list": the app never asks for the board list, so a redirect
+    /// there is never seen, and nothing reaches the other server.
+    @Test(.timeLimit(.minutes(1))) func redirectedBoardList() async throws {
+        let other = LoopbackServer()
+        other.setBoards([("alpha", "Alpha")])
+        try await other.start()
+        let server = LoopbackServer()
+        server.setBoards([("alpha", "Alpha")])
+        server.setCards("alpha", [("task-0001", "approve", 1)])
+        server.redirect("/api/v1/boards", to: "http://127.0.0.1:\(other.port)/api/v1/boards")
+        try await server.start()
+        let address = try #require(ServerAddress(parsing: "http://127.0.0.1:\(server.port)"))
+        let last = Locked<ConnectionSnapshot?>(nil)
+        let clock = SystemClock()
+        let transport = URLSessionTransport()
+        let supervisor = ConnectionSupervisor(
+            address: address, clock: clock, log: RecordingLogSink(),
+            makeClient: { KabanClient(address: $0, transport: transport, clock: clock) },
+            onSnapshot: { snapshot in last.withLock { $0 = snapshot } }, onBanners: { _, _ in })
+        await supervisor.start()
+        _ = try await waitUntil(seconds: 5) { last.withLock { $0?.phase == .connected } }
+        #expect(last.withLock { $0?.statusLine } == "Connected to \(address) · 1 waiting")
+        try await Task.sleep(for: .seconds(1))
+        #expect(!server.requests.contains { $0.path.hasPrefix("/api/v1/boards") })
+        #expect(other.requests.isEmpty)
+        await supervisor.stop()
+        server.stop()
+        other.stop()
+    }
+
     /// The real stream reader (`URLSessionTransport` and `EventStream`) refuses a line one byte over the limit that
     /// arrives with no line end (spec `server-connection`, "Line over the limit").
     @Test(.timeLimit(.minutes(1))) func realReaderRefusesALineOverTheLimit() async throws {

@@ -166,7 +166,7 @@ private func connectedHarness(_ cards: [(id: String, lane: Lane, revision: Int)]
         await h.stop()
     }
 
-    /// "The interval waits for an open read".
+    /// "The interval adds no read during an open read".
     @Test func theIntervalWaitsForAnOpenRead() async {
         let h = await connectedHarness()
         await h.clock.advance(by: .seconds(59), step: .seconds(1))
