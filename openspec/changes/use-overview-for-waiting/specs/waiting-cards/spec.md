@@ -158,7 +158,7 @@ Check: automated, with the stand-in changing its overview without an event; slow
 - **THEN** no `reread periodic` entry is written in those 3 minutes
 
 #### Scenario: The interval falls due during a read
-- **GIVEN** the app is connected, its last read was answered 50 seconds ago, and the stand-in will hold its answer to the next overview request for 15 seconds
+- **GIVEN** the app is connected, its last read was answered 55 seconds ago, and the stand-in will hold its answer to the next overview request for 8 seconds (under the 10 seconds after which a request without an answer loses the connection)
 - **WHEN** an event calls for a read, so that the 60 seconds fall due while that request is open, and the stand-in then sends no event
 - **THEN** after the stand-in has answered, it receives no overview request until 60 seconds after that answer, receives one between 60 and 61 seconds after it, and the log has no `reread periodic` entry before that one
 
