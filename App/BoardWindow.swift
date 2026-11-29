@@ -201,15 +201,16 @@ struct WaitingListView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(heading)
                     .font(.headline)
-                ForEach(waiting.prefix(10), id: \.ref) { card in
+                ForEach(waiting.prefix(ConnectionSnapshot.listedAtMost), id: \.ref) { card in
+                    // One accessibility element whose text holds the id, the title, the board and the lane.
                     HStack(alignment: .firstTextBaseline) {
                         Text(Texts.cardLine(card))
-                        Text(card.boardName).foregroundStyle(.secondary)
+                        Text(Texts.cardPlace(card)).foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)
                 }
-                if waiting.count > 10 {
-                    Text("and \(waiting.count - 10) more").foregroundStyle(.secondary)
+                if let more = snapshot.moreCount {
+                    Text("and \(more) more").foregroundStyle(.secondary)
                 }
             }
             .accessibilityElement(children: .contain)

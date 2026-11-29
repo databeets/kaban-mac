@@ -1,7 +1,8 @@
 import Foundation
 
-/// A lane slug as the server writes it. Kept as a raw string, so a slug this app does not know
-/// is held as it is and simply never counts as waiting.
+/// A lane slug as the server writes it, kept as an opaque string: whether a card waits is the server's answer
+/// (spec `waiting-cards`, "What waiting means"), never decided from the slug. Only `needs-input` means something
+/// to the app, in the ask rule (spec `question-banners`, "What a question is").
 public struct Lane: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
     public let rawValue: String
 
@@ -19,21 +20,6 @@ public struct Lane: RawRepresentable, Hashable, Sendable, CustomStringConvertibl
 
     /// The seven lanes of every board, in board order.
     public static let all: [Lane] = [.inbox, .propose, .approve, .implement, .verify, .needsInput, .archive]
-
-    /// The lanes in which a card waits for the owner.
-    public static let waiting: Set<Lane> = [.approve, .verify, .needsInput]
-
-    public var isWaiting: Bool { Lane.waiting.contains(self) }
-
-    /// Position of a waiting lane in the display order: Needs input, then Approve, then Verify.
-    public var waitingRank: Int? {
-        switch self {
-        case .needsInput: 0
-        case .approve: 1
-        case .verify: 2
-        default: nil
-        }
-    }
 
     public var description: String { rawValue }
 }

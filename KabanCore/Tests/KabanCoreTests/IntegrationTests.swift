@@ -5,7 +5,8 @@ import Testing
 
 @testable import KabanCore
 
-/// A small loopback HTTP server in the test process, answering like a Kaban server.
+/// A small loopback HTTP server in the test process, answering like a Kaban server with the overview: the event
+/// stream (with pings on request) and `GET /api/v1/overview?group=waiting-on-me&limit=500`, and nothing else.
 final class LoopbackServer: @unchecked Sendable {
     struct Request: Sendable {
         let method: String
@@ -20,8 +21,10 @@ final class LoopbackServer: @unchecked Sendable {
     private(set) var port: UInt16 = 0
     private let lock = NSLock()
     private var _requests: [Request] = []
-    private var boards: [(String, String)] = []
+    private var boards: [String: String] = [:]
     private var cards: [String: [(id: String, lane: String, revision: Int)]] = [:]
+    private var lastEvent = 0
+    private var overviewMissing = false
     private var redirects: [String: String] = [:]
     private var failingPaths: Set<String> = []
     private var _answeredFailure: [Date] = []
@@ -47,7 +50,12 @@ final class LoopbackServer: @unchecked Sendable {
     }
 
     func setBoards(_ list: [(String, String)]) {
-        lock.withLock { boards = list }
+        lock.withLock { boards = Dictionary(list, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /// Answers the overview with 404, as a Kaban server from before the overview does.
+    func dropOverview(_ missing: Bool) {
+        lock.withLock { overviewMissing = missing }
     }
 
     func setCards(_ board: String, _ list: [(id: String, lane: String, revision: Int)]) {
@@ -165,20 +173,24 @@ final class LoopbackServer: @unchecked Sendable {
         }
     }
 
+    /// Moves a card and sends its `card.moved` event, with the next event id.
     func moveWithEvent(_ board: String, _ id: String, to lane: String) {
-        let revision: Int = lock.withLock {
+        let (revision, event): (Int, Int) = lock.withLock {
+            lastEvent += 1
             var list = cards[board] ?? []
-            guard let index = list.firstIndex(where: { $0.id == id }) else { return 0 }
+            guard let index = list.firstIndex(where: { $0.id == id }) else { return (0, lastEvent) }
             list[index].lane = lane
             list[index].revision += 1
             cards[board] = list
-            return list[index].revision
+            return (list[index].revision, lastEvent)
         }
         let text =
-            "event: card.moved\nid: 1\ndata: {\"board\":\"\(board)\",\"card\":\"\(id)\",\"lane\":\"\(lane)\",\"from\":\"inbox\",\"revision\":\(revision)}\n\n"
-        queue.sync {
-            for stream in streams { stream.send(content: Data(text.utf8), completion: .contentProcessed { _ in }) }
-        }
+            "event: card.moved\nid: \(eventID(event))\ndata: {\"board\":\"\(board)\",\"card\":\"\(id)\",\"lane\":\"\(lane)\",\"from\":\"inbox\",\"revision\":\(revision)}\n\n"
+        sendToStreams(Data(text.utf8))
+    }
+
+    func sendPing() {
+        sendToStreams(Data("event: stream.ping\ndata: {}\n\n".utf8))
     }
 
     private func accept(_ connection: NWConnection) {
@@ -247,19 +259,28 @@ final class LoopbackServer: @unchecked Sendable {
             content: Data(text.utf8), isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
     }
 
+    /// The default workflow's gates, with their names.
+    private static let gates = ["approve": "Approve", "verify": "Verify", "needs-input": "Needs input"]
+
     private func answer(_ path: String) -> (Int, String) {
         lock.withLock {
-            if path == "/api/v1/boards" {
-                let items = boards.map { "{\"key\":\"\($0.0)\",\"name\":\"\($0.1)\",\"created\":\"x\"}" }
-                return (200, "{\"boards\":[\(items.joined(separator: ","))]}")
-            }
-            for (key, _) in boards where path == "/api/v1/boards/\(key)/cards" {
-                let items = (cards[key] ?? []).map {
-                    "{\"id\":\"\($0.id)\",\"board\":\"\(key)\",\"title\":\"T\",\"lane\":\"\($0.lane)\",\"revision\":\($0.revision)}"
+            guard path == overviewTarget, !overviewMissing else { return (404, "{\"error\":\"not found\"}") }
+            var items: [String] = []
+            for key in boards.keys.sorted() {
+                for card in cards[key] ?? [] {
+                    guard let laneName = LoopbackServer.gates[card.lane] else { continue }
+                    items.append(
+                        "{\"card\":{\"id\":\"\(card.id)\",\"board\":\"\(key)\",\"title\":\"T\",\"lane\":\"\(card.lane)\","
+                            + "\"lane_revision\":\(card.revision),\"open_questions\":[]},\"board_name\":\"\(boards[key]!)\","
+                            + "\"lane_name\":\"\(laneName)\",\"lane_entered\":\"2026-11-28T10:00:00Z\",\"reasons\":[]}")
                 }
-                return (200, "{\"cards\":[\(items.joined(separator: ","))]}")
             }
-            return (404, "{\"error\":\"not found\"}")
+            let last = lastEvent == 0 ? "null" : "\"\(eventID(lastEvent))\""
+            return (
+                200,
+                "{\"at\":\"2026-11-28T10:00:00Z\",\"last_event\":\(last),\"groups\":[{\"group\":\"waiting-on-me\","
+                    + "\"count\":\(items.count),\"entries\":[\(items.joined(separator: ","))]}]}"
+            )
         }
     }
 }
@@ -294,20 +315,23 @@ final class LoopbackServer: @unchecked Sendable {
         // Connects and counts.
         #expect(await wait({ last.withLock { $0?.phase == .connected && $0?.count == 1 } }, seconds: 5))
         let first = server.requests
-        #expect(
-            first.map(\.path).prefix(3) == ["/api/v1/events/stream", "/api/v1/boards", "/api/v1/boards/alpha/cards"])
+        #expect(first.map(\.path) == ["/api/v1/events/stream", overviewTarget])
         for request in first {
             #expect(request.method == "GET")
             #expect(request.headers["host"] == "localhost:\(port)")
             #expect(request.headers["origin"] == nil)
             #expect(request.headers["content-length"] == nil)
+            #expect(request.headers["authorization"] == nil)
         }
+        // Pings keep the stream and call for no read.
+        server.sendPing()
 
         // Follows a move within two seconds.
         let movedAt = Date()
         server.moveWithEvent("alpha", "task-0001", to: "approve")
         #expect(await wait({ last.withLock { $0?.count == 2 } }, seconds: 2))
         #expect(Date().timeIntervalSince(movedAt) < 2)
+        #expect(server.requests.filter { $0.path == overviewTarget }.count == 2)
 
         // Survives the server closing the stream: reconnects and reads again.
         let before = server.requests.count
@@ -316,7 +340,7 @@ final class LoopbackServer: @unchecked Sendable {
         #expect(await wait({ last.withLock { $0?.phase != .connected } }, seconds: 2))
         #expect(Date().timeIntervalSince(closedAt) < 2)
         #expect(
-            await wait({ server.requests.count >= before + 3 && last.withLock { $0?.phase == .connected } }, seconds: 5)
+            await wait({ server.requests.count >= before + 2 && last.withLock { $0?.phase == .connected } }, seconds: 5)
         )
         #expect(log.messages.filter { $0 == "reread connect" }.count == 2)
 
@@ -328,7 +352,43 @@ final class LoopbackServer: @unchecked Sendable {
         try await server.start(port: port)
         #expect(await wait({ last.withLock { $0?.phase == .connected && $0?.count == 2 } }, seconds: 12))
         #expect(last.withLock { $0?.waiting.map(\.ref.card) } == ["task-0003", "task-0002"])
+        #expect(last.withLock { $0?.waiting.map(\.laneName) } == ["Needs input", "Verify"])
+        #expect(!server.requests.contains { $0.path.hasPrefix("/api/v1/boards") })
 
+        await supervisor.stop()
+        server.stop()
+    }
+
+    /// A server answering 404 at the overview after its stream opened is too old (spec `server-connection`,
+    /// "Server without the overview").
+    @Test(.timeLimit(.minutes(1))) func olderServerIsTooOld() async throws {
+        let server = LoopbackServer()
+        server.setBoards([("alpha", "Alpha")])
+        server.dropOverview(true)
+        try await server.start()
+        let address = try #require(ServerAddress(parsing: "http://127.0.0.1:\(server.port)"))
+        let log = RecordingLogSink()
+        let last = Locked<ConnectionSnapshot?>(nil)
+        let clock = SystemClock()
+        let transport = URLSessionTransport()
+        let supervisor = ConnectionSupervisor(
+            address: address, clock: clock, log: log,
+            makeClient: { KabanClient(address: $0, transport: transport, clock: clock) },
+            onSnapshot: { snapshot in last.withLock { $0 = snapshot } }, onBanners: { _, _ in })
+        await supervisor.start()
+        let started = Date()
+        _ = try await waitUntil(seconds: 3) { last.withLock { $0?.phase == .notConnected(.tooOld) } }
+        #expect(last.withLock { $0?.phase } == .notConnected(.tooOld))
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(log.messages.contains("state not-connected \(address) too-old"))
+        #expect(
+            last.withLock { $0?.statusLine }
+                == "Not connected: the Kaban server at \(address) is too old for this app")
+        // An updated server is picked up on the next retry.
+        server.dropOverview(false)
+        _ = try await waitUntil(seconds: 4) { last.withLock { $0?.phase == .connected } }
+        #expect(last.withLock { $0?.phase } == .connected)
+        #expect(!server.requests.contains { $0.path.hasPrefix("/api/v1/boards") })
         await supervisor.stop()
         server.stop()
     }
@@ -338,7 +398,7 @@ final class LoopbackServer: @unchecked Sendable {
         other.setBoards([("alpha", "Alpha")])
         try await other.start()
         let server = LoopbackServer()
-        for path in ["/api/v1/boards", "/api/v1/events/stream", "/"] {
+        for path in [overviewTarget, "/api/v1/events/stream", "/"] {
             server.redirect(path, to: "http://127.0.0.1:\(other.port)\(path)")
         }
         try await server.start()
@@ -346,7 +406,7 @@ final class LoopbackServer: @unchecked Sendable {
         let client = KabanClient(address: address, transport: URLSessionTransport(), clock: SystemClock())
 
         await #expect(throws: ClientError.notKaban("redirect (302), which the app never follows")) {
-            try await client.boards()
+            try await client.overview()
         }
         await #expect(throws: ClientError.notKaban("redirect (302), which the app never follows")) {
             try await client.openEventStream()
@@ -354,6 +414,36 @@ final class LoopbackServer: @unchecked Sendable {
         #expect(await client.checkWebApp() == .notKaban)
         #expect(server.requests.count == 3)
         #expect(other.requests.isEmpty)
+        server.stop()
+        other.stop()
+    }
+
+    /// Spec `server-connection`, "Redirected board list": the app never asks for the board list, so a redirect
+    /// there is never seen, and nothing reaches the other server.
+    @Test(.timeLimit(.minutes(1))) func redirectedBoardList() async throws {
+        let other = LoopbackServer()
+        other.setBoards([("alpha", "Alpha")])
+        try await other.start()
+        let server = LoopbackServer()
+        server.setBoards([("alpha", "Alpha")])
+        server.setCards("alpha", [("task-0001", "approve", 1)])
+        server.redirect("/api/v1/boards", to: "http://127.0.0.1:\(other.port)/api/v1/boards")
+        try await server.start()
+        let address = try #require(ServerAddress(parsing: "http://127.0.0.1:\(server.port)"))
+        let last = Locked<ConnectionSnapshot?>(nil)
+        let clock = SystemClock()
+        let transport = URLSessionTransport()
+        let supervisor = ConnectionSupervisor(
+            address: address, clock: clock, log: RecordingLogSink(),
+            makeClient: { KabanClient(address: $0, transport: transport, clock: clock) },
+            onSnapshot: { snapshot in last.withLock { $0 = snapshot } }, onBanners: { _, _ in })
+        await supervisor.start()
+        _ = try await waitUntil(seconds: 5) { last.withLock { $0?.phase == .connected } }
+        #expect(last.withLock { $0?.statusLine } == "Connected to \(address) · 1 waiting")
+        try await Task.sleep(for: .seconds(1))
+        #expect(!server.requests.contains { $0.path.hasPrefix("/api/v1/boards") })
+        #expect(other.requests.isEmpty)
+        await supervisor.stop()
         server.stop()
         other.stop()
     }
@@ -370,7 +460,7 @@ final class LoopbackServer: @unchecked Sendable {
         #expect(line.count == 1_048_577)
         let sentAt = Date()
         server.sendToStreams(line)
-        await #expect(throws: StreamLineTooLong.self) { try await stream.run { _ in } }
+        await #expect(throws: StreamLineTooLong.self) { try await stream.run(onMessage: { _ in }) }
         #expect(Date().timeIntervalSince(sentAt) < 2)
         server.stop()
     }
@@ -391,7 +481,7 @@ final class LoopbackServer: @unchecked Sendable {
         let client = KabanClient(address: address, transport: URLSessionTransport(), clock: SystemClock())
         let stream = try await client.openEventStream()
         server.sendToStreams(Data(("data: " + String(repeating: "x", count: SSEParser.lineLimit + 1 - 6)).utf8))
-        await #expect(throws: StreamLineTooLong.self) { try await stream.run { _ in } }
+        await #expect(throws: StreamLineTooLong.self) { try await stream.run(onMessage: { _ in }) }
         // The stream is still held here, as a caller may hold it.
         let closed = try await waitUntil(seconds: 2) { server.closedStreams == 1 }
         #expect(closed)
@@ -416,15 +506,15 @@ final class LoopbackServer: @unchecked Sendable {
         #expect(closed)
         // The limit (8 MiB) plus what the operating system's socket buffers and URLSession hold on the way.
         #expect(server.floodSent < 64 * 1_048_576, "the server could send \(server.floodSent) bytes")
-        await #expect(throws: (any Error).self) { try await stream.run { _ in } }
+        await #expect(throws: (any Error).self) { try await stream.run(onMessage: { _ in }) }
         server.stop()
     }
 
-    /// One `card.moved` event of about 120 bytes.
+    /// One `card.moved` event of about 150 bytes, with its own id.
     private func moveEvent(_ revision: Int, lane: String = "verify") -> Data {
         Data(
-            ("event: card.moved\ndata: {\"board\":\"alpha\",\"card\":\"task-0001\",\"lane\":\"\(lane)\","
-                + "\"from\":\"inbox\",\"revision\":\(revision)}\n\n").utf8)
+            ("id: \(eventID(revision))\nevent: card.moved\ndata: {\"board\":\"alpha\",\"card\":\"task-0001\","
+                + "\"lane\":\"\(lane)\",\"from\":\"inbox\",\"revision\":\(revision)}\n\n").utf8)
     }
 
     /// The buffer's bound is in bytes, not in pieces: thousands of small events, each its own write, waiting for a
@@ -440,10 +530,10 @@ final class LoopbackServer: @unchecked Sendable {
         let failed = Locked(false)
         let reader = Task {
             do {
-                try await stream.run { _ in
+                try await stream.run(onMessage: { _ in
                     received.withLock { $0 += 1 }
                     try? await Task.sleep(for: .microseconds(200))
-                }
+                })
             } catch {
                 failed.withLock { $0 = true }
             }
@@ -517,13 +607,11 @@ final class LoopbackServer: @unchecked Sendable {
         #expect(log.messages.contains("stream-line-too-long \(address)"))
         #expect(Date().timeIntervalSince(sentAt) < 2)
         let reconnectBy = Date().addingTimeInterval(4)
-        while Date() < reconnectBy,
-            server.requests.dropFirst(before).filter({ $0.path == "/api/v1/boards/alpha/cards" }).isEmpty
-        {
+        while Date() < reconnectBy, server.requests.dropFirst(before).filter({ $0.path == overviewTarget }).isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
         let after = server.requests.dropFirst(before).map(\.path)
-        #expect(after.prefix(3) == ["/api/v1/events/stream", "/api/v1/boards", "/api/v1/boards/alpha/cards"])
+        #expect(after.prefix(2) == ["/api/v1/events/stream", overviewTarget])
         await supervisor.stop()
         server.stop()
     }
@@ -534,7 +622,7 @@ final class LoopbackServer: @unchecked Sendable {
     @Test(.timeLimit(.minutes(1))) func retryDelayCountsFromTheFailureInRealTime() async throws {
         let server = LoopbackServer()
         server.setBoards([("alpha", "Alpha")])
-        server.fail("/api/v1/boards")
+        server.fail(overviewTarget)
         try await server.start()
         let address = try #require(ServerAddress(parsing: "http://127.0.0.1:\(server.port)"))
         let clock = SystemClock()

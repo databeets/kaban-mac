@@ -22,7 +22,6 @@ import Observation
     @ObservationIgnored let notifications: NotificationService
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var bannerTask: Task<Void, Never>?
-    @ObservationIgnored private var cleanedLeftovers = false
     @ObservationIgnored private var started = false
     /// Held for as long as the app runs; see `start()`.
     @ObservationIgnored private var timerActivity: (any NSObjectProtocol)?
@@ -85,6 +84,11 @@ import Observation
         for name in settings.ignoredOverrides { log.write(.overrideIgnored(name)) }
         Task {
             await notifications.refresh()
+            // The banners an earlier run left are read before connecting, so that the first answer decides on them
+            // before any later answer is applied (spec `question-banners`, "Leftover banners at launch").
+            let address = settings.serverAddress
+            let leftovers = await notifications.loadLeftovers()
+            await supervisor.setLeftovers(leftovers, of: address)
             await supervisor.start()
         }
         // A login launch opens no window, unless a banner click asked for one (spec `board-window`).
@@ -101,11 +105,6 @@ import Observation
         snapshot = next
         dockTile.show(next.dock)
         if phaseChanged { board.connectionChanged() }
-        if next.hasRead && next.isConnected && !cleanedLeftovers {
-            cleanedLeftovers = true
-            let questions = Set(next.waiting.filter { $0.lane == .needsInput }.map(\.ref))
-            Task { await notifications.cleanUpLeftovers(questions: questions) }
-        }
         // After each successful connection, whether or not banners are on, since the Dock badge needs the
         // permission (spec `question-banners`, "Asking for permission"). Once answered, nothing is asked again.
         if phaseChanged && next.isConnected {

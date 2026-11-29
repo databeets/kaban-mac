@@ -103,6 +103,23 @@ public struct ConnectionSnapshot: Sendable, Equatable {
         hasRead ? waiting : []
     }
 
+    /// The number after `and … more` in the menu and the board window's list: the count less the cards shown (at
+    /// most ten), or `nil` when every counted card is shown. Taken from the count, so an answer that lists fewer
+    /// cards than it counts reads right (spec `waiting-cards`, "Answers that list fewer cards than they count").
+    public var moreCount: Int? {
+        guard hasRead else { return nil }
+        let more = count - min(ConnectionSnapshot.listedAtMost, listedCards.count)
+        return more > 0 ? more : nil
+    }
+
+    /// How many cards the menu and the board window's list show.
+    public static let listedAtMost = 10
+
+    /// The listed cards that ask for an answer.
+    public var askingCards: Set<CardRef> {
+        Set(listedCards.filter(\.asks).map(\.ref))
+    }
+
     /// The heading for cards that are not current: `Last known: N waiting (not connected)`.
     public var lastKnownHeading: String {
         "Last known: \(count) waiting (not connected)"
@@ -128,6 +145,7 @@ public enum Texts {
         case .unreachable: "can't reach \(address)"
         case .notKaban: "\(address) is not a Kaban server"
         case .refused: "the server at \(address) refused this address"
+        case .tooOld: "the Kaban server at \(address) is too old for this app"
         }
     }
 
@@ -145,22 +163,25 @@ public enum Texts {
 
     /// The menu or list entry for a card: `<id>  <title>`.
     public static func cardLine(_ card: WaitingCard) -> String {
-        if let title = card.title, !title.isEmpty { return "\(card.ref.card)  \(title)" }
-        return card.ref.card
+        card.title.isEmpty ? card.ref.card : "\(card.ref.card)  \(card.title)"
     }
 
-    /// A waiting card's entry in the menu bar item's menu: `<id>  <title> — <board name>`.
-    /// The board's name is part of the entry's own title, so the menu item's accessible title
-    /// holds it (spec `menu-bar-item`, "A waiting card is read out with its board").
+    /// Where a card waits: `<board name> · <lane name>`, both as the overview entry gives them.
+    public static func cardPlace(_ card: WaitingCard) -> String {
+        "\(card.boardName) \u{00B7} \(card.laneName)"
+    }
+
+    /// A waiting card's entry in the menu bar item's menu, one line: `<id>  <title> — <board name> · <lane name>`.
+    /// The board's and the lane's names are part of the entry's own title, so the menu item's accessible title
+    /// holds them (spec `menu-bar-item`, "A waiting card is read out with its board").
     public static func menuEntry(_ card: WaitingCard) -> String {
-        "\(cardLine(card)) \u{2014} \(card.boardName)"
+        "\(cardLine(card)) \u{2014} \(cardPlace(card))"
     }
 
     public static let bannerTitle = "Needs your answer"
 
     public static func bannerBody(_ card: WaitingCard) -> String {
-        if let title = card.title, !title.isEmpty { return "\(card.ref.card) \(title)" }
-        return card.ref.card
+        card.title.isEmpty ? card.ref.card : "\(card.ref.card) \(card.title)"
     }
 
     public static func summaryTitle(_ count: Int) -> String {
@@ -183,7 +204,9 @@ public enum ExplanationChooser {
             switch phase {
             case .notConnected(.notKaban): return .notKaban
             case .notConnected(.refused): return .refused
-            case .notConnected(.unreachable): return .unreachable
+            // A server too old for the app is explained by the window's own page check, like an unreachable one
+            // (design decision 8).
+            case .notConnected(.unreachable), .notConnected(.tooOld): return .unreachable
             case .connecting, .connected: return .unreachable
             }
         }

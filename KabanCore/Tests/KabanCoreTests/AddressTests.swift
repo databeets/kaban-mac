@@ -4,19 +4,14 @@ import Testing
 @testable import KabanCore
 
 @Suite struct LaneTests {
-    @Test func sevenLanesAndThreeWaiting() {
+    @Test func theDefaultWorkflowsLanes() {
         #expect(
             Lane.all.map(\.rawValue) == [
                 "inbox", "propose", "approve", "implement", "verify", "needs-input", "archive",
             ])
-        #expect(Lane.all.filter(\.isWaiting) == [.approve, .verify, .needsInput])
-        #expect(!Lane(rawValue: "done").isWaiting)
-    }
-
-    @Test func displayOrderOfWaitingLanes() {
-        #expect(Lane.needsInput.waitingRank! < Lane.approve.waitingRank!)
-        #expect(Lane.approve.waitingRank! < Lane.verify.waitingRank!)
-        #expect(Lane.inbox.waitingRank == nil)
+        // Any other slug is held as it is.
+        #expect(Lane(rawValue: "awaiting-decision").rawValue == "awaiting-decision")
+        #expect(Lane.needsInput.rawValue == "needs-input")
     }
 }
 
@@ -52,7 +47,11 @@ import Testing
 
     @Test func urls() throws {
         let address = try #require(ServerAddress(parsing: "http://localhost:4999"))
-        #expect(address.url(path: "/api/v1/boards").absoluteString == "http://localhost:4999/api/v1/boards")
+        #expect(
+            address.url(path: "/api/v1/events/stream").absoluteString == "http://localhost:4999/api/v1/events/stream")
+        #expect(
+            address.url(path: KabanClient.overviewPath).absoluteString
+                == "http://localhost:4999/api/v1/overview?group=waiting-on-me&limit=500")
         #expect(address.boardURL(key: "beta").absoluteString == "http://localhost:4999/boards/beta")
     }
 
@@ -71,67 +70,6 @@ import Testing
 }
 
 @Suite struct ModelTests {
-    @Test func boardListIgnoresUnknownKeys() throws {
-        let data = Data(#"{"boards":[{"key":"alpha","name":"Alpha","created":"2026","extra":[1]}],"more":true}"#.utf8)
-        #expect(try KabanDecoding.boards(from: data) == [BoardInfo(key: "alpha", name: "Alpha")])
-    }
-
-    @Test func emptyBoardList() throws {
-        #expect(try KabanDecoding.boards(from: Data(#"{"boards":[]}"#.utf8)).isEmpty)
-    }
-
-    @Test(arguments: [
-        #"{"items":[]}"#, #"{"boards":{}}"#, #"[]"#, "<html><body>Hello</body></html>", "",
-        #"{"boards":[{"key":"a"}]}"#, #"{"boards":[{"name":"A"}]}"#, #"{"boards":[{"key":1,"name":"A"}]}"#,
-    ])
-    func notKabanBoardLists(text: String) {
-        #expect(throws: NotKabanError.self) { try KabanDecoding.boards(from: Data(text.utf8)) }
-    }
-
-    @Test func cardListIgnoresUnknownKeys() throws {
-        let data = Data(
-            #"{"cards":[{"id":"task-0001","board":"alpha","title":"T","lane":"verify","revision":3,"type":null,"depends_on":[]}]}"#
-                .utf8)
-        let cards = try KabanDecoding.cards(from: data)
-        #expect(cards == [CardSnapshot(id: "task-0001", board: "alpha", title: "T", lane: .verify, revision: 3)])
-    }
-
-    @Test(arguments: [
-        #"{"cards":[{"id":"task-0001","board":"alpha","title":"T","revision":3}]}"#,
-        #"{"cards":[{"id":"task-0001","board":"alpha","title":"T","lane":"inbox"}]}"#,
-        #"{"cards":[{"id":"task-0001","board":"alpha","title":"T","lane":"inbox","revision":"3"}]}"#,
-        #"{"cards":[{"id":"task-0001","board":"alpha","title":"T","lane":"inbox","revision":true}]}"#,
-        #"{"cards":[{"id":"task-0001","board":"alpha","title":"T","lane":"inbox","revision":1.5}]}"#,
-        #"{"cards":[{"board":"alpha","title":"T","lane":"inbox","revision":1}]}"#,
-        "<!doctype html><title>x</title>",
-        #"{"boards":[]}"#,
-    ])
-    func notKabanCardLists(text: String) {
-        #expect(throws: NotKabanError.self) { try KabanDecoding.cards(from: Data(text.utf8)) }
-    }
-
-    @Test func moveEvent() throws {
-        let event = try #require(
-            KabanDecoding.moveEvent(
-                from:
-                    #"{"board":"alpha","card":"task-0007","lane":"needs-input","from":"implement","revision":4,"key":"k","actor":"a"}"#
-            ))
-        #expect(event == MoveEvent(board: "alpha", card: "task-0007", lane: .needsInput, from: .implement, revision: 4))
-        let created = try #require(
-            KabanDecoding.moveEvent(
-                from: #"{"board":"alpha","card":"task-0008","lane":"inbox","from":null,"revision":1}"#))
-        #expect(created.from == nil)
-    }
-
-    @Test(arguments: [
-        "not json", "[]", #"{"board":"alpha","card":"x","lane":"inbox"}"#,
-        #"{"board":"alpha","lane":"inbox","revision":1}"#,
-        #"{"board":"alpha","card":"x","lane":"inbox","revision":1,"from":3}"#,
-    ])
-    func ignoredEventData(text: String) {
-        #expect(KabanDecoding.moveEvent(from: text) == nil)
-    }
-
     @Test func idsOrderedByNumber() {
         let ids = ["task-10000", "task-0010", "task-0002"].map { CardRef(board: "a", card: $0) }.sorted()
         #expect(ids.map(\.card) == ["task-0002", "task-0010", "task-10000"])

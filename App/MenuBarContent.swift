@@ -9,14 +9,15 @@ struct MenuBarContent: View {
     var body: some View {
         let snapshot = model.snapshot
         Text(snapshot.menuHeading)
-        ForEach(snapshot.listedCards.prefix(10), id: \.ref) { card in
-            // One plain title, which becomes the menu item's own title and so its accessible text.
+        ForEach(snapshot.listedCards.prefix(ConnectionSnapshot.listedAtMost), id: \.ref) { card in
+            // One plain title, which becomes the menu item's own title and so its accessible text: the id, the
+            // title, the board's name and the lane's name.
             Button(Texts.menuEntry(card)) {
                 model.showBoard(card.ref.board)
             }
         }
-        if snapshot.listedCards.count > 10 {
-            Button("and \(snapshot.listedCards.count - 10) more") { model.showBoard(nil) }
+        if let more = snapshot.moreCount {
+            Button("and \(more) more") { model.showBoard(nil) }
         }
         Divider()
         Text(snapshot.menuConnectionLine)

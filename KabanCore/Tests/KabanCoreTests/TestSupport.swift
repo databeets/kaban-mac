@@ -78,6 +78,19 @@ final class ManualClock: KabanClock {
         await settle()
     }
 
+    /// Moves time forward at once, as across a sleep of the Mac: every sleeper due by then wakes at the new time,
+    /// not at its own deadline.
+    func jump(by duration: Duration) async {
+        let due: [Sleeper] = state.withLock { s in
+            s.now += duration
+            let ready = s.sleepers.filter { $0.deadline <= s.now }
+            s.sleepers.removeAll { $0.deadline <= s.now }
+            return ready
+        }
+        for sleeper in due { sleeper.continuation.resume() }
+        await settle()
+    }
+
     /// Advances in small steps, so that work started by woken tasks gets its own timers in order.
     func advance(by duration: Duration, step: Duration) async {
         var left = duration
@@ -106,7 +119,18 @@ func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
     return await condition()
 }
 
-/// A scriptable server in memory: answers by path, holds requests, and records each with the clock's time.
+/// The overview request, path and query, as the app sends it and the fakes match it.
+let overviewTarget = "/api/v1/overview?group=waiting-on-me&limit=500"
+let streamPath = "/api/v1/events/stream"
+
+/// An event id in the server's form, `<13 digits>-<6 digits>`; `eventID(n)` sorts in the order of `n`.
+func eventID(_ number: Int) -> String {
+    String(format: "1764324000000-%06d", number)
+}
+
+/// A scriptable Kaban server in memory: boards with their gate lanes, cards, an event counter, and the overview
+/// computed from them when it is asked. Answers by path and query, holds requests, and records each with the
+/// clock's time.
 final class FakeTransport: HTTPTransport {
     enum Answer: Sendable {
         case json(Int, String)
@@ -118,12 +142,43 @@ final class FakeTransport: HTTPTransport {
     struct Recorded: Sendable {
         let request: URLRequest
         let at: Duration
-        var path: String { request.url?.path ?? "" }
+        /// The path with its query, if any: what the app asked for.
+        var path: String {
+            guard let url = request.url else { return "" }
+            return url.path + (url.query.map { "?" + $0 } ?? "")
+        }
+    }
+
+    /// The default workflow's gate lanes, with their display names.
+    static let defaultGates: [String: String] = [
+        "approve": "Approve", "verify": "Verify", "needs-input": "Needs input",
+    ]
+    /// The `document-review` example's one gate.
+    static let documentReviewGates: [String: String] = ["awaiting-decision": "Awaiting decision"]
+
+    struct Board: Sendable {
+        var name: String
+        var gates: [String: String]
+    }
+
+    struct Card: Sendable {
+        var board: String
+        var id: String
+        var title: String
+        var lane: Lane
+        var laneRevision: Int
+        /// `nil` leaves the key out of the overview's card.
+        var openQuestions: [String]?
+        /// When it entered its lane, as a sequence number: the overview lists the oldest first.
+        var entered: Int
     }
 
     private struct State {
-        var boards: [(key: String, name: String)] = []
-        var cards: [String: [CardSnapshot]] = [:]
+        var boards: [String: Board] = [:]
+        /// By `<board>/<id>`.
+        var cards: [String: Card] = [:]
+        var nextEntered = 0
+        var lastEvent = 0
         var overrides: [String: Answer] = [:]
         var streamAnswer: Answer?
         var streams: [Int: ByteChunks.Continuation] = [:]
@@ -133,6 +188,12 @@ final class FakeTransport: HTTPTransport {
         var holdStreamHeaders: Duration?
         var gated: Set<String> = []
         var gateWaiters: [CheckedContinuation<Void, Never>] = []
+        var openReads = 0
+        var mostOpenReads = 0
+        /// Streams whose end the transport has seen, whether or not the reader has reached it.
+        var endedStreams: Set<Int> = []
+        var endStreamsAtOpen = false
+        var answerWhenSent = false
     }
 
     private let state = Mutex(State())
@@ -142,68 +203,146 @@ final class FakeTransport: HTTPTransport {
         self.clock = clock
     }
 
-    // Scripting
+    // Scripting: data
 
+    /// Boards with the default workflow.
     func setBoards(_ boards: [(String, String)]) {
-        state.withLock { $0.boards = boards.map { (key: $0.0, name: $0.1) } }
+        for (key, name) in boards { setBoard(key, name) }
     }
 
+    func setBoard(_ key: String, _ name: String, gates: [String: String] = FakeTransport.defaultGates) {
+        state.withLock { $0.boards[key] = Board(name: name, gates: gates) }
+    }
+
+    /// Deletes a board and its cards.
+    func removeBoard(_ key: String) {
+        state.withLock { s in
+            s.boards[key] = nil
+            s.cards = s.cards.filter { $0.value.board != key }
+        }
+    }
+
+    /// Replaces the whole data with none, as a server started on a fresh data directory: no boards, no cards, and
+    /// no event yet (`last_event` is `null`).
+    func replaceData() {
+        state.withLock { s in
+            s.boards = [:]
+            s.cards = [:]
+            s.lastEvent = 0
+        }
+    }
+
+    /// Replaces a board's cards; a board not set yet gets the default workflow and its key as its name.
     func setCards(_ board: String, _ cards: [(id: String, lane: Lane, revision: Int)], title: String = "Title") {
         state.withLock { s in
-            s.cards[board] = cards.map {
-                CardSnapshot(id: $0.id, board: board, title: "\(title) \($0.id)", lane: $0.lane, revision: $0.revision)
+            if s.boards[board] == nil { s.boards[board] = Board(name: board, gates: FakeTransport.defaultGates) }
+            s.cards = s.cards.filter { $0.value.board != board }
+            for card in cards {
+                s.nextEntered += 1
+                s.cards["\(board)/\(card.id)"] = Card(
+                    board: board, id: card.id, title: "\(title) \(card.id)", lane: card.lane,
+                    laneRevision: card.revision, openQuestions: nil, entered: s.nextEntered)
             }
         }
     }
 
-    /// Changes one card's lane on the server without an event; returns its new revision.
+    /// Changes one card's lane on the server without an event (a new card when unknown); returns its new
+    /// `lane_revision`.
     @discardableResult
     func move(_ board: String, _ id: String, to lane: Lane) -> Int {
         state.withLock { s in
-            var list = s.cards[board] ?? []
-            if let index = list.firstIndex(where: { $0.id == id }) {
-                let old = list[index]
-                list[index] = CardSnapshot(
-                    id: id, board: board, title: old.title, lane: lane, revision: old.revision + 1)
-                s.cards[board] = list
-                return old.revision + 1
+            s.nextEntered += 1
+            let key = "\(board)/\(id)"
+            if var card = s.cards[key] {
+                card.lane = lane
+                card.laneRevision += 1
+                card.entered = s.nextEntered
+                s.cards[key] = card
+                return card.laneRevision
             }
-            list.append(CardSnapshot(id: id, board: board, title: "Title \(id)", lane: lane, revision: 1))
-            s.cards[board] = list
+            if s.boards[board] == nil { s.boards[board] = Board(name: board, gates: FakeTransport.defaultGates) }
+            s.cards[key] = Card(
+                board: board, id: id, title: "Title \(id)", lane: lane, laneRevision: 1, openQuestions: nil,
+                entered: s.nextEntered)
             return 1
         }
     }
 
-    /// Moves a card and sends the event on every open stream.
-    func moveWithEvent(_ board: String, _ id: String, to lane: Lane) {
-        let from = state.withLock { s in s.cards[board]?.first(where: { $0.id == id })?.lane }
-        let revision = move(board, id, to: lane)
-        sendEvent(board: board, card: id, lane: lane, from: from, revision: revision)
+    /// Sets a card's open questions (`nil` leaves the key out), without an event.
+    func setQuestions(_ board: String, _ id: String, _ questions: [String]?) {
+        state.withLock { $0.cards["\(board)/\(id)"]?.openQuestions = questions }
     }
 
-    func sendEvent(board: String, card: String, lane: Lane, from: Lane?, revision: Int) {
-        let fromJSON = from.map { "\"\($0.rawValue)\"" } ?? "null"
-        send(
-            "event: card.moved\ndata: {\"board\":\"\(board)\",\"card\":\"\(card)\",\"lane\":\"\(lane.rawValue)\","
-                + "\"from\":\(fromJSON),\"revision\":\(revision),\"extra\":1}\n\n")
+    func setTitle(_ board: String, _ id: String, _ title: String) {
+        state.withLock { $0.cards["\(board)/\(id)"]?.title = title }
+    }
+
+    // Scripting: the stream
+
+    /// Moves a card and sends the matching `card.moved` event on every open stream.
+    func moveWithEvent(_ board: String, _ id: String, to lane: Lane) {
+        let revision = move(board, id, to: lane)
+        sendEvent(
+            data: "{\"board\":\"\(board)\",\"card\":\"\(id)\",\"lane\":\"\(lane.rawValue)\",\"revision\":\(revision)}")
+    }
+
+    /// Sends an event with the next event id on every open stream; returns that id.
+    @discardableResult
+    func sendEvent(type: String = "card.moved", data: String = "{}") -> String {
+        let id = nextEventID()
+        send("id: \(id)\nevent: \(type)\ndata: \(data)\n\n")
+        return id
+    }
+
+    /// Takes the next event id, as the server does when it changes something; the event text is the caller's.
+    func nextEventID() -> String {
+        eventID(
+            state.withLock { s in
+                s.lastEvent += 1
+                return s.lastEvent
+            })
+    }
+
+    /// The id the overview gives as `last_event`, or `nil` before the first event.
+    var lastEventID: String? {
+        let last = state.withLock { $0.lastEvent }
+        return last == 0 ? nil : eventID(last)
+    }
+
+    func sendPing() {
+        send("event: stream.ping\ndata: {}\n\n")
     }
 
     func send(_ text: String) {
+        send(Array(text.utf8))
+    }
+
+    func send(_ bytes: [UInt8]) {
         let streams = state.withLock { $0.streams.values }
-        for stream in streams { stream.yield(Array(text.utf8)) }
+        for stream in streams { stream.yield(bytes) }
     }
 
     func closeStreams() {
         let streams = state.withLock { s -> [ByteChunks.Continuation] in
             let all = Array(s.streams.values)
+            s.endedStreams.formUnion(s.streams.keys)
             s.streams = [:]
             return all
         }
         for stream in streams { stream.finish() }
     }
 
+    // Scripting: answers
+
+    /// Answers this path (with its query) so, or as the data says when `nil`.
     func override(_ path: String, _ answer: Answer?) {
         state.withLock { $0.overrides[path] = answer }
+    }
+
+    /// From now on every stream is closed by the server right after its headers, and the transport knows it, but
+    /// the reader does not get to the end until the test closes the streams: the close is there, not yet read.
+    func endStreamsAtOpen(_ on: Bool) {
+        state.withLock { $0.endStreamsAtOpen = on }
     }
 
     func overrideStream(_ answer: Answer?) {
@@ -212,6 +351,12 @@ final class FakeTransport: HTTPTransport {
 
     func delayRead(_ path: String, _ delay: Duration?) {
         state.withLock { $0.readDelay[path] = delay }
+    }
+
+    /// Makes the overview when its answer is sent, after any delay, rather than when the request arrives: a
+    /// server that takes its time to start, so its answer reflects what changed meanwhile.
+    func answerWhenSent(_ on: Bool) {
+        state.withLock { $0.answerWhenSent = on }
     }
 
     func holdStreamHeaders(_ delay: Duration?) {
@@ -233,6 +378,8 @@ final class FakeTransport: HTTPTransport {
         for waiter in waiters { waiter.resume() }
     }
 
+    // Reading back
+
     var requests: [Recorded] {
         state.withLock { $0.requests }
     }
@@ -241,45 +388,75 @@ final class FakeTransport: HTTPTransport {
         requests.map(\.path)
     }
 
+    /// The overview requests received so far.
+    var overviewRequests: [Recorded] {
+        requests.filter { $0.path == overviewTarget }
+    }
+
     var openStreamCount: Int {
         state.withLock { $0.streams.count }
+    }
+
+    /// The most overview requests that were open at the same moment.
+    var mostOpenReads: Int {
+        state.withLock { $0.mostOpenReads }
     }
 
     func clearRequests() {
         state.withLock { $0.requests = [] }
     }
 
+    /// The overview the server would answer now: every card in a gate lane of its board, oldest in its lane
+    /// first, at most 500 listed, with the true count and the last event's id.
+    func overviewBody() -> String {
+        let (boards, cards, last) = state.withLock { ($0.boards, $0.cards, $0.lastEvent) }
+        let waiting = cards.values.filter { boards[$0.board]?.gates[$0.lane.rawValue] != nil }
+            .sorted { $0.entered < $1.entered }
+        let entries: [[String: Any]] = waiting.prefix(500).map { card in
+            var object: [String: Any] = [
+                "id": card.id, "board": card.board, "title": card.title, "lane": card.lane.rawValue,
+                "lane_revision": card.laneRevision, "revision": card.laneRevision, "comment_count": 0,
+            ]
+            if let questions = card.openQuestions { object["open_questions"] = questions }
+            let board = boards[card.board]
+            return [
+                "card": object, "board_name": board?.name ?? card.board,
+                "lane_name": board?.gates[card.lane.rawValue] ?? card.lane.rawValue,
+                "lane_entered": "2026-11-28T10:00:00Z", "reasons": [] as [Any],
+            ]
+        }
+        let answer: [String: Any] = [
+            "at": "2026-11-28T10:00:00Z", "last_event": last == 0 ? NSNull() : eventID(last) as Any,
+            "groups": [["group": "waiting-on-me", "count": waiting.count, "entries": entries]],
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: answer, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // HTTPTransport
 
     private func record(_ request: URLRequest) -> String {
-        let now = clock.now()
-        return state.withLock { s in
-            s.requests.append(Recorded(request: request, at: now))
-            return request.url?.path ?? ""
-        }
+        let recorded = Recorded(request: request, at: clock.now())
+        state.withLock { $0.requests.append(recorded) }
+        return recorded.path
     }
 
     func fetch(_ request: URLRequest) async throws -> (HTTPHead, Data) {
         let path = record(request)
-        // The answer is what the server holds when it is asked; a delay only holds it back.
-        let answer: Answer = state.withLock { s in
-            if let override = s.overrides[path] { return override }
-            if path == "/api/v1/boards" {
-                let items = s.boards.map { "{\"key\":\"\($0.key)\",\"name\":\"\($0.name)\",\"created\":\"x\"}" }
-                return .json(200, "{\"boards\":[\(items.joined(separator: ","))]}")
+        let isOverview = path == overviewTarget
+        if isOverview {
+            state.withLock { s in
+                s.openReads += 1
+                s.mostOpenReads = max(s.mostOpenReads, s.openReads)
             }
-            let parts = path.split(separator: "/")
-            if parts.count == 5, parts[0] == "api", parts[3] != "", parts[4] == "cards" {
-                let key = String(parts[3])
-                guard s.boards.contains(where: { $0.key == key }) else { return .json(404, "{\"error\":\"x\"}") }
-                let items = (s.cards[key] ?? []).map {
-                    "{\"id\":\"\($0.id)\",\"board\":\"\(key)\",\"title\":\"\($0.title)\",\"lane\":\"\($0.lane.rawValue)\","
-                        + "\"revision\":\($0.revision),\"type\":null}"
-                }
-                return .json(200, "{\"cards\":[\(items.joined(separator: ","))]}")
-            }
-            return .json(404, "{\"error\":\"not found\"}")
         }
+        defer { if isOverview { state.withLock { $0.openReads -= 1 } } }
+        // The answer is what the server holds when it is asked; a delay only holds it back (unless
+        // `answerWhenSent`).
+        let late = state.withLock { $0.answerWhenSent }
+        var answer: Answer =
+            state.withLock { $0.overrides[path] }
+            ?? (isOverview ? .json(200, overviewBody()) : .json(404, "{\"error\":\"not found\"}"))
         if let delay = state.withLock({ $0.readDelay[path] }) {
             try await clock.sleep(for: delay)
         }
@@ -291,6 +468,7 @@ final class FakeTransport: HTTPTransport {
             }
             if !held { waiter.resume() }
         }
+        if late, isOverview, state.withLock({ $0.overrides[path] }) == nil { answer = .json(200, overviewBody()) }
         return try await respond(answer)
     }
 
@@ -318,13 +496,19 @@ final class FakeTransport: HTTPTransport {
             let (chunks, continuation) = ByteChunks.makeStream()
             continuation.yield(Array(data))
             continuation.finish()
-            return (head, StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in }))
+            return (
+                head, StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in }, ended: { true })
+            )
         }
         let (chunks, continuation) = ByteChunks.makeStream()
         let id = state.withLock { s -> Int in
             s.nextStream += 1
             s.streams[s.nextStream] = continuation
+            if s.endStreamsAtOpen { s.endedStreams.insert(s.nextStream) }
             return s.nextStream
+        }
+        let ended: @Sendable () -> Bool = { [weak self] in
+            self?.state.withLock { $0.endedStreams.contains(id) } ?? true
         }
         continuation.onTermination = { [weak self] _ in
             self?.state.withLock { _ = $0.streams.removeValue(forKey: id) }
@@ -332,7 +516,7 @@ final class FakeTransport: HTTPTransport {
         // Cancelling closes the stream, as the real transport's cancelled task does.
         return (
             HTTPHead(status: 200, contentType: "text/event-stream; charset=utf-8"),
-            StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in })
+            StreamBody(chunks: chunks, cancel: { continuation.finish() }, taken: { _ in }, ended: ended)
         )
     }
 }
@@ -400,10 +584,31 @@ final class Harness: Sendable {
     func stop() async {
         await supervisor.stop()
     }
+
+    /// Advances the clock in steps of 100 ms until the condition holds, for at most `limit`: for a timer that a
+    /// task registers only once it runs, such as the banners' one-second batch.
+    @discardableResult
+    func advance(until condition: () -> Bool, limit: Duration = .seconds(5)) async -> Bool {
+        let start = clock.now()
+        while !condition() && clock.now() - start < limit {
+            await clock.advance(by: .milliseconds(100))
+        }
+        return condition()
+    }
 }
 
+/// A card for `FakeTransport.setCards`; `revision` is its `lane_revision`.
 func card(_ id: String, _ lane: Lane, _ revision: Int = 1) -> (id: String, lane: Lane, revision: Int) {
     (id: id, lane: lane, revision: revision)
+}
+
+extension Lane {
+    /// The `document-review` example's lanes.
+    static let drafted = Lane(rawValue: "drafted")
+    static let openForComment = Lane(rawValue: "open-for-comment")
+    static let revising = Lane(rawValue: "revising")
+    static let awaitingDecision = Lane(rawValue: "awaiting-decision")
+    static let decided = Lane(rawValue: "decided")
 }
 
 extension BannerAction {

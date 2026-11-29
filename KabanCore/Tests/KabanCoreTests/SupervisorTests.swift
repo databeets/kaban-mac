@@ -3,22 +3,27 @@ import Testing
 
 @testable import KabanCore
 
-private let streamPath = "/api/v1/events/stream"
-private let boardsPath = "/api/v1/boards"
+/// A request for the board list or a board's card list, which the app no longer sends.
+private func isBoardRequest(_ path: String) -> Bool {
+    path.hasPrefix("/api/v1/boards")
+}
 
 @Suite struct SupervisorAttemptTests {
-    @Test func streamFirstThenBoardsThenEachBoard() async {
+    /// Spec `waiting-cards`, "Every board is read".
+    @Test func streamFirstThenOneOverviewRead() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha"), ("beta", "Beta"), ("gamma", "Gamma")])
+        for board in ["alpha", "beta", "gamma"] {
+            h.transport.setCards(board, Lane.all.enumerated().map { card("task-\(board)\($0.offset)", $0.element) })
+        }
         await h.start()
         #expect(await h.connected())
-        #expect(
-            h.transport.paths == [
-                streamPath, boardsPath, "/api/v1/boards/alpha/cards", "/api/v1/boards/beta/cards",
-                "/api/v1/boards/gamma/cards",
-            ])
+        #expect(h.transport.paths == [streamPath, overviewTarget])
+        #expect(!h.transport.paths.contains(where: isBoardRequest))
+        #expect(h.count() == 9)
         #expect(h.messages.contains("state connected http://127.0.0.1:4100"))
-        #expect(h.last?.statusLine == "Connected to http://127.0.0.1:4100 · 0 waiting")
+        #expect(h.messages.filter { $0.hasPrefix("reread") } == ["reread connect"])
+        #expect(h.last?.statusLine == "Connected to http://127.0.0.1:4100 · 9 waiting")
         await h.stop()
     }
 
@@ -31,30 +36,37 @@ private let boardsPath = "/api/v1/boards"
         #expect(h.transport.paths == [streamPath])
         await h.clock.advance(by: .milliseconds(100))
         #expect(await h.connected())
-        let boards = h.transport.requests.first { $0.path == boardsPath }
-        #expect(boards?.at == .seconds(2))
+        let overview = h.transport.requests.first { $0.path == overviewTarget }
+        #expect(overview?.at == .seconds(2))
         await h.stop()
     }
 
+    /// Spec `server-connection`, "A move during the first read is counted": the first answer was made before the
+    /// move, so the event calls for a second read, which counts it.
     @Test func moveDuringTheFirstReadIsCounted() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
         h.transport.setCards("alpha", [card("task-0001", .inbox)])
-        h.transport.delayRead("/api/v1/boards/alpha/cards", .seconds(2))
+        h.transport.sendEvent()
+        h.transport.delayRead(overviewTarget, .seconds(2))
         await h.start()
-        await eventually { h.transport.paths.contains("/api/v1/boards/alpha/cards") }
-        h.transport.sendEvent(board: "alpha", card: "task-0001", lane: .approve, from: .inbox, revision: 2)
+        await eventually { h.transport.paths.contains(overviewTarget) }
+        h.transport.moveWithEvent("alpha", "task-0001", to: .approve)
         await settle()
         await h.clock.advance(by: .seconds(2))
         #expect(await h.connected())
-        #expect(h.count() == 1)
+        #expect(h.count() == 0)
+        await h.clock.advance(by: .seconds(2))
+        #expect(await eventually { h.count() == 1 })
+        #expect(h.transport.overviewRequests.count == 2)
+        #expect(h.transport.overviewRequests[1].at == .seconds(2))
         await h.stop()
     }
 
-    @Test func failedBoardReadLosesTheConnection() async {
+    @Test func failedReadLosesTheConnection() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha"), ("beta", "Beta")])
-        h.transport.override("/api/v1/boards/beta/cards", .json(404, "{}"))
+        h.transport.override(overviewTarget, .json(400, "{}"))
         await h.start()
         await settle()
         #expect(h.last?.phase == .notConnected(.notKaban))
@@ -63,9 +75,11 @@ private let boardsPath = "/api/v1/boards"
         await h.stop()
     }
 
-    @Test func countAcrossBoards() async {
+    /// Spec `waiting-cards`, "Count across boards and lanes".
+    @Test func countAcrossBoardsAndWorkflows() async {
         let h = Harness()
-        h.transport.setBoards([("alpha", "Alpha"), ("beta", "Beta")])
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.setBoard("docs", "Document review", gates: FakeTransport.documentReviewGates)
         h.transport.setCards(
             "alpha",
             [
@@ -73,12 +87,26 @@ private let boardsPath = "/api/v1/boards"
                 card("task-0004", .archive),
             ])
         h.transport.setCards(
-            "beta", [card("task-0005", .needsInput), card("task-0006", .needsInput), card("task-0007", .implement)])
+            "docs",
+            [card("doc-0001", .awaitingDecision), card("doc-0002", .openForComment), card("doc-0003", .drafted)])
         await h.start()
         #expect(await h.connected())
-        #expect(h.count() == 4)
-        #expect(h.messages.filter { $0.hasPrefix("count") }.last == "count 4")
-        #expect(h.last?.dock == DockState(badge: 4, iconConnected: true))
+        #expect(h.count() == 3)
+        #expect(h.messages.filter { $0.hasPrefix("count") }.last == "count 3")
+        #expect(h.last?.dock == DockState(badge: 3, iconConnected: true))
+        #expect(h.last?.waiting.map(\.laneName) == ["Approve", "Verify", "Awaiting decision"])
+        await h.stop()
+    }
+
+    /// Spec `waiting-cards`, "The server's answer decides, not the lane name".
+    @Test func theAnswerDecidesNotTheLaneName() async {
+        let h = Harness()
+        h.transport.setBoard("alpha", "Alpha", gates: ["inbox": "Inbox"])
+        h.transport.setCards("alpha", [card("task-0001", .inbox), card("task-0002", .approve)])
+        await h.start()
+        #expect(await h.connected())
+        #expect(h.count() == 1)
+        #expect(h.last?.waiting.map(\.ref.card) == ["task-0001"])
         await h.stop()
     }
 
@@ -101,34 +129,49 @@ private let boardsPath = "/api/v1/boards"
         await h.stop()
     }
 
-    @Test func newBoardIsRead() async {
+    /// Spec `waiting-cards`, "Board name from the entry": a board the app never heard of needs one overview read
+    /// and nothing else.
+    @Test func newBoardNeedsOneOverviewRead() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
         await h.start()
         #expect(await h.connected())
         h.transport.clearRequests()
-        h.transport.setBoards([("alpha", "Alpha"), ("delta", "Delta")])
-        h.transport.moveWithEvent("delta", "task-0050", to: .inbox)
-        h.transport.moveWithEvent("delta", "task-0050", to: .approve)
+        h.transport.setBoard("delta", "Delta work")
+        h.transport.moveWithEvent("delta", "task-0006", to: .approve)
         #expect(await eventually { h.count() == 1 })
-        await eventually { h.transport.paths.contains("/api/v1/boards/delta/cards") }
-        #expect(h.transport.paths.contains(boardsPath))
-        #expect(h.transport.paths.filter { $0 == "/api/v1/boards/delta/cards" }.count == 1)
-        #expect(h.messages.contains("reread new-board"))
-        #expect(await eventually { h.last?.waiting.first?.boardName == "Delta" })
+        #expect(h.transport.paths == [overviewTarget])
+        #expect(h.last?.waiting.first?.boardName == "Delta work")
+        #expect(h.messages.filter { $0.hasPrefix("reread") } == ["reread connect", "reread event"])
         await h.stop()
     }
 
-    @Test func unknownCardOnAKnownBoard() async {
+    /// Spec `waiting-cards`, "Entering a gate": after the event exactly one overview request and nothing else.
+    @Test func enteringAGateIsOneRead() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.setCards("alpha", [card("task-0001", .implement)])
         await h.start()
         #expect(await h.connected())
         h.transport.clearRequests()
-        h.transport.setCards("alpha", [card("task-0042", .needsInput, 5)])
-        h.transport.sendEvent(board: "alpha", card: "task-0042", lane: .needsInput, from: .implement, revision: 5)
+        h.transport.moveWithEvent("alpha", "task-0001", to: .verify)
         #expect(await eventually { h.count() == 1 })
-        #expect(await eventually { h.transport.paths == ["/api/v1/boards/alpha/cards"] })
+        await settle()
+        #expect(h.transport.paths == [overviewTarget])
+        await h.stop()
+    }
+
+    /// Spec `waiting-cards`, "An edit shows in the menu".
+    @Test func anEditShowsInTheList() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.setCards("alpha", [card("task-0004", .approve)])
+        h.transport.setTitle("alpha", "task-0004", "Old title")
+        await h.start()
+        #expect(await h.connected())
+        h.transport.setTitle("alpha", "task-0004", "New title")
+        h.transport.sendEvent(type: "card.updated")
+        #expect(await eventually { h.last?.waiting.first.map(Texts.cardLine) == "task-0004  New title" })
         await h.stop()
     }
 
@@ -143,7 +186,7 @@ private let boardsPath = "/api/v1/boards"
 
     @Test func notKabanAndRefused() async {
         let h = Harness()
-        h.transport.override(boardsPath, .body(200, "text/html", "<html></html>"))
+        h.transport.override(overviewTarget, .body(200, "text/html", "<html></html>"))
         await h.start()
         #expect(await eventually { h.last?.phase == .notConnected(.notKaban) })
         #expect(h.last?.statusLine == "Not connected: http://127.0.0.1:4100 is not a Kaban server")
@@ -163,7 +206,7 @@ private let boardsPath = "/api/v1/boards"
         h.transport.overrideStream(.body(200, "text/html", "<html></html>"))
         await h.start()
         #expect(await eventually { h.last?.phase == .notConnected(.notKaban) })
-        #expect(!h.transport.paths.contains(boardsPath))
+        #expect(!h.transport.paths.contains(overviewTarget))
         await h.stop()
     }
 }
@@ -250,11 +293,11 @@ private let boardsPath = "/api/v1/boards"
 
     @Test func readWithoutAnAnswer() async {
         let h = Harness()
-        h.transport.override(boardsPath, .hold)
+        h.transport.override(overviewTarget, .hold)
         await h.start()
         let start = h.clock.now()
         await h.clock.advance(by: .milliseconds(9500), step: .milliseconds(500))
-        #expect(h.transport.paths == [streamPath, boardsPath])
+        #expect(h.transport.paths == [streamPath, overviewTarget])
         await h.clock.advance(by: .milliseconds(2500), step: .milliseconds(500))
         let states = h.messages.filter { $0.hasPrefix("state") }
         #expect(
@@ -287,7 +330,7 @@ private let boardsPath = "/api/v1/boards"
         h.transport.clearRequests()
         let before = h.messages.count
         await h.supervisor.wake()
-        #expect(await eventually { h.transport.paths.contains("/api/v1/boards/alpha/cards") })
+        #expect(await eventually { h.transport.paths.contains(overviewTarget) })
         #expect(await h.connected())
         #expect(h.transport.paths.first == streamPath)
         let after = Array(h.messages.dropFirst(before))
@@ -296,6 +339,7 @@ private let boardsPath = "/api/v1/boards"
         await h.stop()
     }
 
+    /// Spec `waiting-cards`, "Lost event corrected": 60 seconds after the last answered read.
     @Test func periodicReread() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
@@ -303,12 +347,45 @@ private let boardsPath = "/api/v1/boards"
         await h.start()
         #expect(await h.connected())
         h.transport.move("alpha", "task-0001", to: .approve)
-        await h.clock.advance(by: .seconds(299), step: .seconds(10))
+        await h.clock.advance(by: .seconds(59), step: .seconds(1))
         #expect(h.count() == 0)
         #expect(!h.messages.contains("reread periodic"))
-        await h.clock.advance(by: .seconds(2), step: .seconds(1))
+        await h.clock.advance(by: .seconds(1))
         #expect(await eventually { h.count() == 1 })
         #expect(h.messages.contains("reread periodic"))
+        #expect(h.transport.overviewRequests.map(\.at) == [.zero, .seconds(60)])
+        // And again 60 seconds after that one.
+        await h.clock.advance(by: .seconds(60), step: .seconds(1))
+        #expect(h.transport.overviewRequests.map(\.at) == [.zero, .seconds(60), .seconds(120)])
+        await h.stop()
+    }
+
+    /// Spec `waiting-cards`, "Reads for events restart the interval".
+    @Test func readsForEventsRestartTheInterval() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        await h.start()
+        #expect(await h.connected())
+        for _ in 0..<6 {
+            await h.clock.advance(by: .seconds(30), step: .seconds(1))
+            h.transport.sendEvent(type: "card.updated")
+            await settle()
+        }
+        #expect(h.transport.overviewRequests.count == 7)
+        #expect(!h.messages.contains("reread periodic"))
+        await h.stop()
+    }
+
+    /// Spec `activity-log`, "Reread reasons".
+    @Test func rereadReasonsInOrder() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        await h.start()
+        #expect(await h.connected())
+        h.transport.sendEvent()
+        #expect(await eventually { h.transport.overviewRequests.count == 2 })
+        await h.clock.advance(by: .seconds(65), step: .seconds(1))
+        #expect(h.messages.filter { $0.hasPrefix("reread") } == ["reread connect", "reread event", "reread periodic"])
         await h.stop()
     }
 
@@ -347,24 +424,26 @@ private let boardsPath = "/api/v1/boards"
         return h
     }
 
-    @Test func boardListFailingAfterTheStreamOpensReturnsToNotConnected() async {
+    /// Spec `server-connection`, "Overview read fails after the stream opens".
+    @Test func overviewFailingAfterTheStreamOpensReturnsToNotConnected() async {
         let h = await notConnectedHarness()
         #expect(h.last?.phase == .notConnected(.unreachable))
         let before = h.messages.count
         h.transport.overrideStream(nil)
-        h.transport.override(boardsPath, .json(404, "{}"))
+        h.transport.override(overviewTarget, .body(200, "text/html", "<html></html>"))
         await h.clock.advance(by: .seconds(120), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.notKaban))
-        #expect(h.transport.requests.filter { $0.path == boardsPath }.count > 5)
+        #expect(h.transport.overviewRequests.count > 5)
         let states = h.messages.dropFirst(before).filter { $0.hasPrefix("state") }
         #expect(Array(states) == ["state not-connected http://127.0.0.1:4100 not-kaban"])
         await h.stop()
     }
 
+    /// Spec `server-connection`, "Stream opens and closes at once": every overview answer held 2 seconds.
     @Test func streamClosingAtOnceReturnsToNotConnected() async {
         let h = await notConnectedHarness()
         h.transport.overrideStream(.body(200, "text/event-stream", ""))
-        h.transport.delayRead(boardsPath, .seconds(1))
+        h.transport.delayRead(overviewTarget, .seconds(2))
         let before = h.messages.count
         await h.clock.advance(by: .seconds(120), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.unreachable))
@@ -375,10 +454,10 @@ private let boardsPath = "/api/v1/boards"
 
     @Test func neverConnectingWithoutATimeout() async {
         // Whatever happens after the stream opens from the not-connected state, the app is back in it within the
-        // deadline: here the board list never answers.
+        // deadline: here the overview never answers.
         let h = await notConnectedHarness()
         h.transport.overrideStream(nil)
-        h.transport.override(boardsPath, .hold)
+        h.transport.override(overviewTarget, .hold)
         await h.supervisor.tryAgain()
         await settle()
         await h.clock.advance(by: .seconds(1), step: .milliseconds(500))
@@ -392,7 +471,7 @@ private let boardsPath = "/api/v1/boards"
     @Test func wakeWhileNotConnected() async {
         let h = await notConnectedHarness()
         h.transport.overrideStream(nil)
-        h.transport.override(boardsPath, .json(404, "{}"))
+        h.transport.override(overviewTarget, .body(200, "text/html", "<html></html>"))
         await h.clock.advance(by: .seconds(15), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.notKaban))
         let streams = h.transport.requests.filter { $0.path == streamPath }.count
@@ -402,7 +481,7 @@ private let boardsPath = "/api/v1/boards"
         await h.clock.advance(by: .seconds(60), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.notKaban))
         #expect(!h.messages.dropFirst(before).contains { $0.hasPrefix("state") })
-        h.transport.override(boardsPath, nil)
+        h.transport.override(overviewTarget, nil)
         await h.clock.advance(by: .seconds(11), step: .milliseconds(500))
         #expect(h.last?.phase == .connected)
         await h.stop()
@@ -420,7 +499,7 @@ private let boardsPath = "/api/v1/boards"
 
 /// A 5xx answer is treated exactly like a failed connection (owner's decision, 2026-11-28).
 @Suite struct ServerErrorTests {
-    @Test(arguments: ["/api/v1/boards", "/api/v1/boards/alpha/cards", streamPath])
+    @Test(arguments: [overviewTarget, streamPath])
     func whileConnectedTheCountAndIconStayForTheGrace(path: String) async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
@@ -463,7 +542,7 @@ private let boardsPath = "/api/v1/boards"
         h.transport.setCards("alpha", [card("task-0001", .verify), card("task-0002", .approve)])
         await h.start()
         #expect(await h.connected())
-        for path in [boardsPath, "/api/v1/boards/alpha/cards"] { h.transport.override(path, .json(500, "{}")) }
+        h.transport.override(overviewTarget, .json(500, "{}"))
         h.transport.overrideStream(.json(500, "{}"))
         h.transport.closeStreams()
         #expect(await eventually { h.last?.phase == .connecting })
@@ -472,7 +551,7 @@ private let boardsPath = "/api/v1/boards"
             await h.clock.advance(by: .milliseconds(500))
             if let dock = h.last?.dock { docks.append(dock) }
         }
-        for path in [boardsPath, "/api/v1/boards/alpha/cards"] { h.transport.override(path, nil) }
+        h.transport.override(overviewTarget, nil)
         h.transport.overrideStream(nil)
         for _ in 0..<22 {
             await h.clock.advance(by: .milliseconds(500))
@@ -515,7 +594,7 @@ private let boardsPath = "/api/v1/boards"
     @Test func atLaunchAServerErrorIsNotConnectedOnlyAfterTenSeconds() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
-        h.transport.override(boardsPath, .json(500, "{}"))
+        h.transport.override(overviewTarget, .json(500, "{}"))
         await h.start()
         await h.clock.advance(by: .milliseconds(9_500), step: .milliseconds(500))
         #expect(h.last?.phase == .connecting)
@@ -534,75 +613,109 @@ private let boardsPath = "/api/v1/boards"
         #expect(h.last?.phase == .notConnected(.unreachable))
         let before = h.messages.count
         h.transport.overrideStream(nil)
-        h.transport.override(boardsPath, .json(503, "{}"))
+        h.transport.override(overviewTarget, .json(503, "{}"))
         await h.clock.advance(by: .seconds(60), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.unreachable))
-        #expect(h.transport.requests.filter { $0.path == boardsPath }.count >= 5)
+        #expect(h.transport.overviewRequests.count >= 5)
         #expect(!h.messages.dropFirst(before).contains { $0.hasPrefix("state") })
         await h.stop()
     }
 }
 
 @Suite struct SupervisorReadTests {
+    /// Spec `waiting-cards`, "Board no longer listed", and `question-banners`, "Card no longer listed".
     @Test func boardThatDisappearsIsNoLongerCounted() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha"), ("beta", "Beta")])
         h.transport.setCards("alpha", [card("task-0001", .verify)])
-        h.transport.setCards("beta", [card("task-0002", .approve), card("task-0003", .needsInput)])
+        h.transport.setCards("beta", [card("task-0002", .approve), card("task-0003", .implement)])
         await h.start()
         #expect(await h.connected())
-        #expect(h.count() == 3)
-        h.transport.setBoards([("alpha", "Alpha")])
-        await h.clock.advance(by: .seconds(301), step: .seconds(10))
+        h.transport.moveWithEvent("beta", "task-0003", to: .needsInput)
+        #expect(await eventually { h.count() == 3 })
+        #expect(await h.advance { h.banners.count == 1 })
+        h.transport.removeBoard("beta")
+        h.transport.closeStreams()
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(500))
         #expect(await eventually { h.count() == 1 })
         #expect(h.last?.waiting.map(\.ref.board) == ["alpha"])
+        #expect(h.messages.filter { $0.hasPrefix("count") }.last == "count 1")
         #expect(await eventually { h.banners.contains(.withdraw(CardRef(board: "beta", card: "task-0003"))) })
         await h.stop()
     }
 
+    /// Spec `waiting-cards`, "Server data replaced with lower revisions".
+    @Test func serverDataReplaced() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.setCards("alpha", [card("task-0001", .verify)])
+        h.transport.sendEvent()
+        await h.start()
+        #expect(await h.connected())
+        #expect(h.count() == 1)
+        h.transport.replaceData()
+        h.transport.closeStreams()
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(500))
+        #expect(await eventually { h.count() == 0 && h.last?.phase == .connected })
+        await h.stop()
+    }
+
+    /// Spec `waiting-cards`, "A failed read changes nothing".
+    @Test func aFailedReadChangesNothing() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.setCards("alpha", [card("task-0001", .verify), card("task-0002", .approve)])
+        await h.start()
+        #expect(await h.connected())
+        h.transport.override(overviewTarget, .json(503, "{}"))
+        h.transport.moveWithEvent("alpha", "task-0001", to: .implement)
+        #expect(await eventually { h.last?.phase == .connecting })
+        #expect(h.count() == 2)
+        await h.clock.advance(by: .seconds(5), step: .milliseconds(500))
+        #expect(h.messages.filter { $0.hasPrefix("count") } == ["count 2"])
+        h.transport.override(overviewTarget, nil)
+        await h.clock.advance(by: .seconds(10), step: .milliseconds(500))
+        #expect(await eventually { h.count() == 1 })
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "Question during the first read".
     @Test func questionDuringTheFirstReadGetsABanner() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
-        h.transport.setCards("alpha", [card("task-0001", .implement), card("task-0002", .needsInput)])
-        h.transport.delayRead("/api/v1/boards/alpha/cards", .seconds(2))
+        h.transport.setCards("alpha", [card("task-0004", .implement), card("task-0002", .needsInput)])
+        h.transport.sendEvent()
+        h.transport.delayRead(overviewTarget, .seconds(2))
         await h.start()
-        await eventually { h.transport.paths.contains("/api/v1/boards/alpha/cards") }
-        h.transport.moveWithEvent("alpha", "task-0001", to: .needsInput)
+        await eventually { h.transport.paths.contains(overviewTarget) }
+        h.transport.moveWithEvent("alpha", "task-0004", to: .needsInput)
         await settle()
-        await h.clock.advance(by: .seconds(3), step: .milliseconds(500))
+        await h.clock.advance(by: .seconds(5), step: .milliseconds(500))
         #expect(await h.connected())
         #expect(await eventually { h.banners.count == 1 })
         guard case .post(let posted)? = h.banners.first else {
             Issue.record("no post")
             return
         }
-        #expect(posted.ref.card == "task-0001")
+        #expect(posted.ref.card == "task-0004")
         await h.stop()
     }
 
-    @Test func secondUnknownCardDuringATitleReadIsReadToo() async {
+    /// Spec `question-banners`, "Question the first read already reflects": the first answer lists the card
+    /// asking, with the move's id as `last_event`, so the move's event, delivered after it, calls for no read.
+    @Test func questionTheFirstReadReflectsGetsNone() async {
         let h = Harness()
         h.transport.setBoards([("alpha", "Alpha")])
+        h.transport.setCards("alpha", [card("task-0004", .implement)])
+        h.transport.move("alpha", "task-0004", to: .needsInput)
+        let moved = h.transport.nextEventID()
         await h.start()
         #expect(await h.connected())
-        h.transport.clearRequests()
-        let cardsPath = "/api/v1/boards/alpha/cards"
-        h.transport.delayRead(cardsPath, .seconds(2))
-        h.transport.setCards("alpha", [card("task-0041", .needsInput, 2)], title: "First")
-        h.transport.sendEvent(board: "alpha", card: "task-0041", lane: .needsInput, from: .implement, revision: 2)
-        await eventually { h.transport.paths.contains(cardsPath) }
-        h.transport.setCards(
-            "alpha", [card("task-0041", .needsInput, 2), card("task-0042", .needsInput, 3)], title: "T")
-        h.transport.sendEvent(board: "alpha", card: "task-0042", lane: .needsInput, from: .implement, revision: 3)
+        h.transport.send("id: \(moved)\nevent: card.moved\ndata: {}\n\n")
         await settle()
-        await h.clock.advance(by: .seconds(6), step: .milliseconds(500))
-        #expect(await eventually { h.banners.count == 2 })
-        #expect(h.transport.paths.filter { $0 == cardsPath }.count == 2)
-        let titles = h.banners.compactMap { action -> String? in
-            if case .post(let card) = action { return card.title }
-            return nil
-        }
-        #expect(titles.count == 2)
+        await h.clock.advance(by: .seconds(5), step: .milliseconds(500))
+        #expect(h.transport.overviewRequests.count == 1)
+        #expect(h.banners.isEmpty)
         await h.stop()
     }
 }
@@ -622,11 +735,11 @@ private let boardsPath = "/api/v1/boards"
         case streamWrongType
         case streamEndsAtOnce
         case streamHeld
-        case boardListError
-        case boardListHeld
-        case boardListNotKaban
-        case cardsError
-        case cardsHeld
+        case overviewError
+        case overviewHeld
+        case overviewNotKaban
+        case overviewFails
+        case overviewTooOld
     }
 
     private func apply(_ failure: Failure, _ transport: FakeTransport) {
@@ -636,11 +749,11 @@ private let boardsPath = "/api/v1/boards"
         case .streamWrongType: transport.overrideStream(.body(200, "text/plain", "x"))
         case .streamEndsAtOnce: transport.overrideStream(.body(200, "text/event-stream", ""))
         case .streamHeld: transport.overrideStream(.hold)
-        case .boardListError: transport.override("/api/v1/boards", .json(503, "{}"))
-        case .boardListHeld: transport.override("/api/v1/boards", .hold)
-        case .boardListNotKaban: transport.override("/api/v1/boards", .body(200, "text/html", "<html>"))
-        case .cardsError: transport.override("/api/v1/boards/alpha/cards", .fail)
-        case .cardsHeld: transport.override("/api/v1/boards/alpha/cards", .hold)
+        case .overviewError: transport.override(overviewTarget, .json(503, "{}"))
+        case .overviewHeld: transport.override(overviewTarget, .hold)
+        case .overviewNotKaban: transport.override(overviewTarget, .body(200, "text/html", "<html>"))
+        case .overviewFails: transport.override(overviewTarget, .fail)
+        case .overviewTooOld: transport.override(overviewTarget, .json(404, "{\"error\":\"not found\"}"))
         }
     }
 
@@ -665,6 +778,7 @@ private let boardsPath = "/api/v1/boards"
             apply(failure, h.transport)
             await h.supervisor.tryAgain()
         }
+        let connectedBefore = h.messages.filter { $0.hasPrefix("state connected") }.count
         await settle()
         let begin = h.clock.now()
         var connectingSince: Duration?
@@ -682,6 +796,12 @@ private let boardsPath = "/api/v1/boards"
             }
         }
         #expect(longest <= .seconds(10.5), "\(start) \(failure): connecting for \(longest)")
+        if failure == .streamEndsAtOnce {
+            // An answer that comes once the stream has ended never connects (StreamEndsFirstTests).
+            #expect(
+                h.messages.filter { $0.hasPrefix("state connected") }.count == connectedBefore,
+                "\(start) \(failure) connected")
+        }
         #expect(h.last?.phase != .connecting, "\(start) \(failure) ends connecting")
         if start == .notConnected { #expect(!everConnecting, "\(start) \(failure) entered connecting") }
         _ = begin
@@ -699,7 +819,7 @@ private let boardsPath = "/api/v1/boards"
         h.transport.send("data: " + String(repeating: "x", count: SSEParser.lineLimit - 5))
         #expect(await eventually { h.messages.contains("stream-line-too-long http://127.0.0.1:4100") })
         await h.clock.advance(by: .seconds(1))
-        #expect(await eventually { h.transport.paths.contains("/api/v1/boards/alpha/cards") })
+        #expect(await eventually { h.transport.paths.contains(overviewTarget) })
         #expect(h.transport.paths.first == streamPath)
         await h.stop()
     }
@@ -755,11 +875,11 @@ private let boardsPath = "/api/v1/boards"
         // Failures at 0, 1, 3, 7 and 15 s bring the delay to 10 s.
         await h.clock.advance(by: .seconds(16), step: .milliseconds(100))
         h.transport.overrideStream(nil)
-        h.transport.override(boardsPath, .json(503, "{}"))
-        h.transport.delayRead(boardsPath, .seconds(3))
+        h.transport.override(overviewTarget, .json(503, "{}"))
+        h.transport.delayRead(overviewTarget, .seconds(3))
         await h.clock.advance(by: .seconds(25), step: .milliseconds(100))
         let streams = h.transport.requests.filter { $0.path == streamPath }.map(\.at.seconds)
-        let boards = h.transport.requests.filter { $0.path == boardsPath }.map(\.at.seconds)
+        let boards = h.transport.overviewRequests.map(\.at.seconds)
         // The attempt at 25 s gets its 503 at 28 s; the next stream request comes 10 s after the 503.
         #expect(streams.contains(25))
         #expect(boards.first == 25)
@@ -842,12 +962,13 @@ private let boardsPath = "/api/v1/boards"
         await supervisor.stop()
     }
 
-    /// A board read of the old address that ends after the change must not count against the new address's read
-    /// of the same board key: the new question's banner waits for its title.
-    @Test func oldReadEndingAfterTheChangeKeepsTheNewBannerWaitingForItsTitle() async throws {
+    /// Spec `question-banners`, "Question pending at the switch": a read of the old address still open at the
+    /// change, and answered after it, posts nothing for the old server.
+    @Test func readOpenAtTheChangePostsNothing() async throws {
         let clock = ManualClock()
         let a = FakeTransport(clock: clock)
         a.setBoards([("alpha", "Alpha")])
+        a.setCards("alpha", [card("task-0042", .implement)])
         let b = FakeTransport(clock: clock)
         b.setBoards([("alpha", "Alpha")])
         let addressB = try #require(ServerAddress(parsing: "http://localhost:4999"))
@@ -860,38 +981,20 @@ private let boardsPath = "/api/v1/boards"
             },
             onSnapshot: { snapshot in phase.withLock { $0 = snapshot.phase } },
             onBanners: { _, actions in banners.withLock { $0 += actions } })
-        let cardsPath = "/api/v1/boards/alpha/cards"
         await supervisor.start()
         #expect(await eventually { phase.withLock { $0 } == .connected })
 
-        // On A: a question about a card the app has not read; its title read is held past the address change.
-        a.gate(cardsPath)
-        a.setCards("alpha", [card("task-0041", .needsInput, 2)], title: "Old")
-        a.sendEvent(board: "alpha", card: "task-0041", lane: .needsInput, from: .implement, revision: 2)
-        #expect(await eventually { a.paths.filter { $0 == cardsPath }.count == 2 })
-
+        // On A: the question's read is held past the address change, even past its cancellation.
+        a.gate(overviewTarget)
+        a.moveWithEvent("alpha", "task-0042", to: .needsInput)
+        #expect(await eventually { a.overviewRequests.count == 2 })
+        await clock.advance(by: .seconds(2), step: .milliseconds(100))
         await supervisor.changeAddress(addressB)
         #expect(await eventually { phase.withLock { $0 } == .connected })
-
-        // On B: a question about another unread card on the same board key; its title read takes 3 seconds.
-        b.delayRead(cardsPath, .seconds(3))
-        b.setCards("alpha", [card("task-0042", .needsInput, 2)], title: "New")
-        b.sendEvent(board: "alpha", card: "task-0042", lane: .needsInput, from: .implement, revision: 2)
-        #expect(await eventually { b.paths.filter { $0 == cardsPath }.count == 2 })
-
-        // A's read now ends (as cancelled). The new question still waits for its own read.
         a.openGate()
         await settle()
-        await clock.advance(by: .milliseconds(2_500), step: .milliseconds(100))
+        await clock.advance(by: .seconds(20), step: .milliseconds(500))
         #expect(banners.withLock { $0 }.isEmpty)
-
-        await clock.advance(by: .seconds(2), step: .milliseconds(100))
-        #expect(await eventually { !banners.withLock { $0 }.isEmpty })
-        let titles = banners.withLock { $0 }.compactMap { action -> String?? in
-            if case .post(let card) = action { return .some(card.title) }
-            return nil
-        }
-        #expect(titles == [.some("New task-0042")])
         await supervisor.stop()
     }
 }
@@ -1042,18 +1145,128 @@ private let boardsPath = "/api/v1/boards"
         await supervisor.stop()
     }
 
-    @Test func unknownCardWaitsForItsTitle() async {
+    /// The banner's text comes from the entry: the card's title and the board's name.
+    @Test func bannerCarriesTheEntrysTitleAndBoardName() async {
         let h = await connectedHarness([])
         h.transport.setCards("alpha", [card("task-0042", .needsInput, 4)], title: "Pick")
-        h.transport.sendEvent(board: "alpha", card: "task-0042", lane: .needsInput, from: .implement, revision: 4)
-        await settle()
-        await h.clock.advance(by: .seconds(1))
-        #expect(await eventually { h.banners.count == 1 })
+        h.transport.sendEvent()
+        #expect(await h.advance { h.banners.count == 1 })
         guard case .post(let card)? = h.banners.first else {
             Issue.record("no post")
             return
         }
         #expect(card.title == "Pick task-0042")
+        #expect(card.boardName == "Alpha project")
+        #expect(Texts.bannerBody(card) == "task-0042 Pick task-0042")
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "Question on a card in Approve" and "Question answered in a gate lane".
+    @Test func questionOnAGateCardIsPostedAndWithdrawn() async {
+        let h = await connectedHarness([card("task-0004", .approve, 2)])
+        h.transport.setQuestions("alpha", "task-0004", ["c1"])
+        h.transport.sendEvent(type: "card.commented")
+        #expect(await h.advance { posted(h) == ["alpha/task-0004"] })
+        h.transport.setQuestions("alpha", "task-0004", [])
+        h.transport.sendEvent(type: "card.commented")
+        #expect(await eventually { h.banners.last == .withdraw(CardRef(board: "alpha", card: "task-0004")) })
+        #expect(h.count() == 1)
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "A question on a gate card of another workflow" and "Question in another workflow".
+    @Test func questionInAnotherWorkflow() async {
+        let h = Harness()
+        h.transport.setBoard("docs", "Document review", gates: FakeTransport.documentReviewGates)
+        h.transport.setCards("docs", [card("doc-0003", .awaitingDecision), card("doc-0002", .revising)])
+        await h.start()
+        #expect(await h.connected())
+        h.transport.setQuestions("docs", "doc-0003", ["c1"])
+        h.transport.sendEvent(type: "card.commented")
+        h.transport.move("docs", "doc-0002", to: .awaitingDecision)
+        h.transport.setQuestions("docs", "doc-0002", ["c2"])
+        h.transport.sendEvent()
+        #expect(await h.advance { Set(posted(h)) == ["docs/doc-0003", "docs/doc-0002"] })
+        #expect(
+            h.banners.compactMap { if case .post(let c) = $0 { c.boardName } else { nil } }.allSatisfy {
+                $0 == "Document review"
+            })
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "A gate card without a question", "Gates get no banner" and "No open questions key".
+    @Test func gateCardsWithoutAQuestionGetNone() async {
+        let h = Harness()
+        h.transport.setBoards([("alpha", "Alpha project")])
+        h.transport.setBoard("docs", "Document review", gates: FakeTransport.documentReviewGates)
+        h.transport.setCards("alpha", [card("task-0008", .implement), card("task-0009", .implement)])
+        h.transport.setCards("docs", [card("doc-0003", .revising)])
+        await h.start()
+        #expect(await h.connected())
+        h.transport.moveWithEvent("alpha", "task-0008", to: .approve)
+        h.transport.moveWithEvent("alpha", "task-0009", to: .verify)
+        h.transport.moveWithEvent("docs", "doc-0003", to: .awaitingDecision)
+        #expect(await eventually { h.count() == 3 })
+        await h.clock.advance(by: .seconds(3), step: .milliseconds(500))
+        #expect(h.banners.isEmpty)
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "A question on a card that is not waiting".
+    @Test func questionOnACardThatIsNotWaiting() async {
+        let h = await connectedHarness([card("task-0011", .implement)])
+        h.transport.setQuestions("alpha", "task-0011", ["c1"])
+        h.transport.sendEvent(type: "card.commented")
+        #expect(await eventually { h.transport.overviewRequests.count == 2 })
+        await h.clock.advance(by: .seconds(3), step: .milliseconds(500))
+        #expect(h.banners.isEmpty)
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "Asked again between two reads": one held answer shows the card at a higher
+    /// `lane_revision`.
+    @Test func askedAgainBetweenTwoReads() async {
+        let h = await connectedHarness([card("task-0007", .implement, 2)])
+        h.transport.moveWithEvent("alpha", "task-0007", to: .needsInput)
+        #expect(await h.advance { posted(h) == ["alpha/task-0007"] })
+        h.transport.delayRead(overviewTarget, .seconds(2))
+        h.transport.sendEvent(type: "card.updated")
+        #expect(await eventually { h.transport.overviewRequests.count == 3 })
+        h.transport.move("alpha", "task-0007", to: .implement)
+        h.transport.move("alpha", "task-0007", to: .needsInput)
+        h.transport.delayRead(overviewTarget, nil)
+        // The held answer was made before the moves; the next one, which their events call for, shows them.
+        h.transport.sendEvent()
+        h.transport.sendEvent()
+        await h.clock.advance(by: .seconds(4), step: .milliseconds(500))
+        #expect(
+            await eventually {
+                h.banners.dropFirst().map { action -> String in
+                    switch action {
+                    case .withdraw(let ref): "withdraw \(ref)"
+                    case .post(let card): "post \(card.ref)"
+                    case .summary: "summary"
+                    case .keepLeftovers: "keep"
+                    }
+                } == ["withdraw alpha/task-0007", "post alpha/task-0007"]
+            })
+        await h.stop()
+    }
+
+    /// Spec `question-banners`, "Not listed by a cut answer".
+    @Test func cutAnswerWithdrawsNothing() async {
+        let h = await connectedHarness([card("task-0007", .implement)])
+        h.transport.moveWithEvent("alpha", "task-0007", to: .needsInput)
+        #expect(await h.advance { posted(h) == ["alpha/task-0007"] })
+        // 520 cards that waited longer: the answer counts 521 and lists 500, without task-0007.
+        h.transport.setCards("beta", (1...520).map { card("task-1\(String(format: "%03d", $0))", .approve) })
+        h.transport.setCards("alpha", [card("task-0007", .needsInput, 2)])
+        h.transport.sendEvent()
+        #expect(await eventually { h.count() == 521 })
+        #expect(h.last?.waiting.count == 500)
+        #expect(!h.last!.waiting.contains { $0.ref.card == "task-0007" })
+        await h.clock.advance(by: .seconds(2), step: .milliseconds(500))
+        #expect(!h.banners.contains(.withdraw(CardRef(board: "alpha", card: "task-0007"))))
         await h.stop()
     }
 }
@@ -1104,6 +1317,45 @@ private let boardsPath = "/api/v1/boards"
         #expect(snapshot.menuConnectionLine == "Connected to http://127.0.0.1:4100")
     }
 
+    /// Spec `app-settings`, "Status line", and `menu-bar-item`, "Menu contents": every reason, in both lines.
+    @Test func statusAndMenuLinesForEveryReason() {
+        let wording: [(NotConnectedReason, String)] = [
+            (.unreachable, "can't reach http://127.0.0.1:4100"),
+            (.notKaban, "http://127.0.0.1:4100 is not a Kaban server"),
+            (.refused, "the server at http://127.0.0.1:4100 refused this address"),
+            (.tooOld, "the Kaban server at http://127.0.0.1:4100 is too old for this app"),
+        ]
+        var snapshot = ConnectionSnapshot.initial(address: .standard)
+        for (reason, text) in wording {
+            snapshot.phase = .notConnected(reason)
+            #expect(snapshot.statusLine == "Not connected: " + text)
+            #expect(snapshot.menuConnectionLine == "Not connected: " + text)
+        }
+    }
+
+    /// `and N more` counts from the count, not from the cards listed.
+    @Test func andMoreCountsFromTheCount() {
+        var snapshot = ConnectionSnapshot.initial(address: .standard)
+        let cards = (1...500).map {
+            WaitingCard(
+                ref: CardRef(board: "alpha", card: "task-\($0)"), title: "T", lane: .approve, boardName: "A",
+                laneName: "Approve", asks: false)
+        }
+        #expect(snapshot.moreCount == nil)
+        snapshot.hasRead = true
+        snapshot.waiting = cards
+        snapshot.count = 620
+        #expect(snapshot.moreCount == 610)
+        snapshot.waiting = Array(cards.prefix(12))
+        snapshot.count = 12
+        #expect(snapshot.moreCount == 2)
+        snapshot.count = 10
+        #expect(snapshot.moreCount == nil)
+        snapshot.waiting = Array(cards.prefix(3))
+        snapshot.count = 5
+        #expect(snapshot.moreCount == 2)
+    }
+
     @Test func explanations() {
         let address = ServerAddress.standard
         #expect(
@@ -1122,24 +1374,34 @@ private let boardsPath = "/api/v1/boards"
 
     @Test func bannerTexts() {
         let card = WaitingCard(
-            ref: CardRef(board: "alpha", card: "task-0007"), boardName: "Alpha project", lane: .needsInput,
-            title: "Pick a database")
+            ref: CardRef(board: "alpha", card: "task-0007"), title: "Pick a database", lane: .needsInput,
+            boardName: "Alpha project", laneName: "Needs input", asks: true)
         #expect(Texts.bannerTitle == "Needs your answer")
         #expect(Texts.bannerBody(card) == "task-0007 Pick a database")
         #expect(Texts.cardLine(card) == "task-0007  Pick a database")
         #expect(Texts.summaryTitle(4) == "4 cards need your answer")
     }
 
-    @Test func menuEntryNamesItsBoard() {
+    /// Spec `menu-bar-item`, "A waiting card is read out with its board" and "Cards of two workflows": one line
+    /// holding the id, the title, the board's name and the lane's name.
+    @Test func menuEntryNamesItsBoardAndLane() {
         let card = WaitingCard(
-            ref: CardRef(board: "alpha", card: "task-0002"), boardName: "Alpha", lane: .needsInput,
-            title: "Title two")
+            ref: CardRef(board: "alpha", card: "task-0002"), title: "Title two", lane: .approve, boardName: "Alpha",
+            laneName: "Approve", asks: false)
         let entry = Texts.menuEntry(card)
-        #expect(entry == "task-0002  Title two \u{2014} Alpha")
+        #expect(entry == "task-0002  Title two \u{2014} Alpha \u{00B7} Approve")
         #expect(entry.hasPrefix(Texts.cardLine(card)))
-        #expect(entry.contains("task-0002") && entry.contains("Title two") && entry.contains("Alpha"))
+        #expect(!entry.contains("\n"))
+        #expect(["task-0002", "Title two", "Alpha", "Approve"].allSatisfy { entry.contains($0) })
+        let doc = WaitingCard(
+            ref: CardRef(board: "docs", card: "doc-0002"), title: "Pricing page draft", lane: .awaitingDecision,
+            boardName: "Document review", laneName: "Awaiting decision", asks: false)
+        #expect(
+            Texts.menuEntry(doc) == "doc-0002  Pricing page draft \u{2014} Document review \u{00B7} Awaiting decision")
+        #expect(Texts.cardPlace(doc) == "Document review \u{00B7} Awaiting decision")
         let untitled = WaitingCard(
-            ref: CardRef(board: "beta", card: "task-0010"), boardName: "Beta project", lane: .verify, title: nil)
-        #expect(Texts.menuEntry(untitled) == "task-0010 \u{2014} Beta project")
+            ref: CardRef(board: "beta", card: "task-0010"), title: "", lane: .verify, boardName: "Beta project",
+            laneName: "Verify", asks: false)
+        #expect(Texts.menuEntry(untitled) == "task-0010 \u{2014} Beta project \u{00B7} Verify")
     }
 }

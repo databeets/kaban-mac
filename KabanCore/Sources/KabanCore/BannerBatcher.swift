@@ -6,6 +6,9 @@ public enum BannerAction: Hashable, Sendable {
     /// One banner for more than three questions at once; carries the cards so skips can name each.
     case summary([WaitingCard])
     case withdraw(CardRef)
+    /// The sweep of an earlier run's banners after the first answer since launch: these card banners stay, every
+    /// other leftover goes. Sent before any post that a later answer finds.
+    case keepLeftovers(Set<CardRef>)
 }
 
 /// Holds posts for one second from the first; more than three held when it fires, or more than three found by one

@@ -38,7 +38,14 @@ import Testing
 
     func remove(identifiers: [String]) { removed += identifiers }
     func removeAll() { removed.append("*") }
-    func delivered() async -> [DeliveredBanner] { [] }
+    /// What an earlier run left in Notification Centre.
+    var deliveredBanners: [DeliveredBanner] = []
+    /// Runs while the system is reading the delivered banners.
+    var duringDelivered: (() -> Void)?
+    func delivered() async -> [DeliveredBanner] {
+        duringDelivered?()
+        return deliveredBanners
+    }
 }
 
 private let allowedWithBadge = NotificationPermissions(
@@ -49,7 +56,9 @@ private let refusedAll = NotificationPermissions(
     authorization: .denied, alert: .disabled, sound: .disabled, badge: .disabled)
 
 private func waiting(_ id: String) -> WaitingCard {
-    WaitingCard(ref: CardRef(board: "alpha", card: id), boardName: "Alpha", lane: .needsInput, title: "T")
+    WaitingCard(
+        ref: CardRef(board: "alpha", card: id), title: "T", lane: .needsInput, boardName: "Alpha",
+        laneName: "Needs input", asks: true)
 }
 
 @MainActor @Suite struct NotificationServiceTests {
@@ -178,6 +187,53 @@ private func waiting(_ id: String) -> WaitingCard {
             ActivityEntry.permissionRequestFailed("NSCocoaErrorDomain", 4097).message
                 == "permission-request failed NSCocoaErrorDomain 4097")
         #expect(ActivityEntry.permissionRequestFailed("NSCocoaErrorDomain", 4097).category == .banner)
+    }
+
+    /// Spec `question-banners`, "Still waiting after a relaunch", then "Answered": a leftover banner kept at
+    /// launch for a card still asking is withdrawn once that question is answered, although this run never posted it.
+    @Test func keptLeftoverIsWithdrawnWhenAnswered() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let ref = CardRef(board: "alpha", card: "task-0008")
+        center.deliveredBanners = [.card(ref), .card(CardRef(board: "alpha", card: "task-0007"))]
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        #expect(await service.loadLeftovers() == [ref, CardRef(board: "alpha", card: "task-0007")])
+        #expect(log.messages.isEmpty)
+        await service.perform([.keepLeftovers([ref])], bannersOn: true)
+        #expect(log.messages == ["withdrawn alpha/task-0007"])
+        await service.perform([.withdraw(ref)], bannersOn: true)
+        #expect(log.messages == ["withdrawn alpha/task-0007", "withdrawn alpha/task-0008"])
+        #expect(center.removed == ["needs-input.alpha.task-0007", "needs-input.alpha.task-0008"])
+        #expect(center.added.isEmpty)
+    }
+
+    /// The address changes while the delivered banners are being read: the sweep is dropped, and no banner of the
+    /// old server is taken for this run's.
+    @Test func addressChangeDuringTheReadOfLeftovers() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let ref = CardRef(board: "alpha", card: "task-0008")
+        center.deliveredBanners = [.card(ref), .summary]
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        center.duringDelivered = { service.withdrawAll() }
+        #expect(await service.loadLeftovers().isEmpty)
+        await service.perform([.keepLeftovers([ref])], bannersOn: true)
+        await service.perform([.withdraw(ref)], bannersOn: true)
+        #expect(log.messages == ["withdrawn-all"])
+    }
+
+    /// An address change after the read and before the first answer drops the sweep too.
+    @Test func addressChangeBeforeTheSweep() async {
+        let center = FakeNotificationCenter(allowedWithBadge)
+        let ref = CardRef(board: "alpha", card: "task-0008")
+        center.deliveredBanners = [.card(ref)]
+        let log = RecordingLogSink()
+        let service = NotificationService(client: center, log: log)
+        #expect(await service.loadLeftovers() == [ref])
+        service.withdrawAll()
+        await service.perform([.keepLeftovers([ref])], bannersOn: true)
+        await service.perform([.withdraw(ref)], bannersOn: true)
+        #expect(log.messages == ["withdrawn-all"])
     }
 
     @Test func postedOnlyOnceAccepted() async {
