@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Dock icon while not connected
-When the app enters the not-connected state (10 seconds without a successful connection since launch or since a loss, or at once when the address is not Kaban, is refused, or is a Kaban server too old to have the overview), the Dock icon SHALL switch to the black-background version of the logo with no badge, within 2 seconds, and SHALL log `icon not-connected` and `badge none`.
+When the app enters the not-connected state (10 seconds without a successful connection since launch or a loss, or at once when the address is not Kaban, is refused or has no overview), the Dock icon SHALL switch to the black-background version of the logo with no badge, within 2 seconds, and SHALL log `icon not-connected` and `badge none`.
 
 Check: automated through `badge` log entries; that the Dock tile shows the black version is manual (a person or a screenshot).
 

@@ -53,7 +53,7 @@ Check: automated through `banner` log entries; the banner's appearance and text 
 - **AND** a banner appears with title `Needs your answer`, subtitle `Document review` and text `doc-0002 Pricing page draft`
 
 ### Requirement: No banner for what is already known
-The app SHALL NOT post a banner for an ask that the first full read after launch or after a change of server address lists, nor for a card listed in `waiting-on-me` that does not ask. A card that began asking while the app was not running SHALL get no banner.
+The app SHALL NOT post a banner for an ask that the first full read after launch or after a change of server address lists, nor for a card listed in `waiting-on-me` that does not ask. A card that began asking while the app was not running SHALL get no banner, except one that the first full read, cut at fewer entries than its `count`, did not list: it gets a banner when a later answer lists it asking.
 
 Check: automated through `banner` log entries (absence of `posted`).
 
@@ -71,6 +71,11 @@ Check: automated through `banner` log entries (absence of `posted`).
 - **GIVEN** the app is launched, banners are on and allowed, and the stand-in delays its first overview answer by 2 seconds
 - **WHEN** during the delay the stand-in moves `task-0004` on `alpha` to `needs-input` with event `E2`, and the delayed answer lists it there with `last_event` `E2`
 - **THEN** no `posted alpha/task-0004` entry is written within 5 seconds of that answer
+
+#### Scenario: Asking beyond a cut first read
+- **GIVEN** banners are on and allowed, and the stand-in's overview has `count` 501 and lists 500 entries, leaving out `task-0600` on `alpha`, which is in `needs-input`
+- **WHEN** the app is launched and connects, and the stand-in then moves one listed card to `archive` with an event, so that its next answer lists all 500 waiting cards, `task-0600` among them
+- **THEN** a `posted alpha/task-0600` entry is written after that answer
 
 #### Scenario: Gates get no banner
 - **GIVEN** the app is connected, and banners are on and allowed
@@ -163,7 +168,7 @@ Check: automated through `withdrawn` and `posted` log entries; that the banner d
 - **THEN** no `withdrawn alpha/task-0007` entry is written
 
 ### Requirement: Leftover banners at launch
-After the first complete full read following a launch, the app SHALL remove every banner left in Notification Centre by an earlier run whose card that read does not list as asking, and every summary banner left by an earlier run. Banners for cards that read lists as asking SHALL stay and SHALL NOT be posted again.
+After the first overview read answered after a launch, the app SHALL remove every summary banner left by an earlier run, and every card banner left by an earlier run whose card that answer lists without asking or, if it lists every card it counts, does not list. Other leftover banners SHALL stay, be held as asks and SHALL NOT be posted again.
 
 Check: automated through `withdrawn` log entries; that Notification Centre no longer lists them is manual.
 
@@ -177,6 +182,11 @@ Check: automated through `withdrawn` log entries; that Notification Centre no lo
 - **WHEN** the app is launched and connects
 - **THEN** no `withdrawn alpha/task-0008` and no `posted alpha/task-0008` entry is written
 
+#### Scenario: Leftover banner beyond a cut first read
+- **GIVEN** a banner for `alpha/task-0600` was posted, the app was quit, and the stand-in then moved the card to `implement` and now counts 520 waiting cards, listing 500 of them
+- **WHEN** the app is launched and connects
+- **THEN** no `withdrawn alpha/task-0600` entry is written after the first answer, and once the stand-in moves 20 waiting cards to `archive`, with events, so that an answer lists every card it counts, a `withdrawn alpha/task-0600` entry is written
+
 ### Requirement: Summary banner withdrawn
 The app SHALL remove a summary banner once none of the cards it counted still asks, logging `withdrawn-summary`.
 
@@ -188,7 +198,7 @@ Check: automated through the log; Notification Centre itself is manual.
 - **THEN** a log entry `withdrawn-summary` is written after the fourth move, and not before it
 
 ### Requirement: Banners cleared on an address change
-When the server address is changed, the app SHALL remove every banner it has posted, logging `withdrawn-all`, before connecting to the new address. It SHALL then start no post for a card of the old server, even one whose read is still open or that waits in its one-second batch; a post handed to the system before the change and accepted after it SHALL be withdrawn at once (`posted`, then `withdrawn`).
+When the server address is changed, the app SHALL remove every banner it has posted, logging `withdrawn-all`, before connecting to the new address. It SHALL then start no post for a card of the old server, even one whose read is open or that waits in its batch; a post handed to the system before the change and accepted after it SHALL be withdrawn at once (`posted`, then `withdrawn`).
 
 Check: automated through the log; Notification Centre is manual; the race has no scenario (sub-second).
 

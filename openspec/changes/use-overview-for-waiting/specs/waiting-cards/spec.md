@@ -5,9 +5,9 @@
 ### Requirement: What waiting means
 A card SHALL count as waiting while the server's overview lists it in the group `waiting-on-me`: every card in a lane of kind `gate`, on any board, as the server decides. The count SHALL be that group's `count` in the latest answer the app has applied. The app SHALL NOT decide from lane names, lane kinds or any other field whether a card waits.
 
-Check: automated, by the status line, `count` log entries and the menu bar item's menu; "Default workflow on a real server" and "Two workflows on a real server" run against a real Kaban server.
+Check: automated, by the status line, `count` log entries and the menu; the two "on a real server" scenarios run against a real Kaban server.
 
-#### Scenario: Count across boards and workflows
+#### Scenario: Count across boards and lanes
 - **GIVEN** the stand-in has, on board `alpha`, cards in `inbox`, `approve`, `verify` and `archive`, and on board `docs`, cards in `awaiting-decision`, `open-for-comment` and `drafted`, and its overview lists in `waiting-on-me` the cards in `approve`, `verify` and `awaiting-decision`, with `count` 3
 - **WHEN** the app connects
 - **THEN** the status line shows 3 waiting and the last `count` log entry is `count 3`
@@ -37,10 +37,10 @@ A full read SHALL be one `GET /api/v1/overview?group=waiting-on-me&limit=500` an
 
 Check: automated, by the stand-in's recorded requests and the status line.
 
-#### Scenario: One read on connecting
-- **GIVEN** the stand-in has boards `alpha`, `beta` and `gamma` with cards in every lane
+#### Scenario: Every board is read
+- **GIVEN** the stand-in has boards `alpha`, `beta` and `gamma`, each with one card in a gate lane, and its overview lists those 3
 - **WHEN** the app connects
-- **THEN** after the stream request the stand-in receives exactly one `GET /api/v1/overview?group=waiting-on-me&limit=500`, and no request for any path starting with `/api/v1/boards`
+- **THEN** after the stream request the stand-in receives exactly one `GET /api/v1/overview?group=waiting-on-me&limit=500`, and no request for any path starting with `/api/v1/boards`, and the status line shows 3 waiting
 
 #### Scenario: Empty server
 - **GIVEN** the stand-in has no boards and its overview has `count` 0
@@ -57,9 +57,9 @@ Check: automated, by the stand-in's recorded requests and the status line.
 - **WHEN** the stand-in moves one of them to `implement`
 - **THEN** within 2 seconds the status line shows 2 waiting and the menu no longer lists that card
 
-#### Scenario: Server data replaced
-- **GIVEN** the app holds card `task-0001` on `alpha` as waiting, with 1 waiting
-- **WHEN** the stand-in's data is replaced so that its overview lists no card, with `last_event` `null`, and it closes the stream and the app reconnects
+#### Scenario: Server data replaced with lower revisions
+- **GIVEN** the app holds card `task-0001` on `alpha` as waiting, in `approve` at revision 7, with 1 waiting
+- **WHEN** the stand-in's data is replaced so that it holds `task-0001` in `inbox` at revision 1 and its overview lists no card, with `last_event` `null`, and it closes the stream and the app reconnects
 - **THEN** the status line shows 0 waiting
 
 #### Scenario: A failed read changes nothing
@@ -68,7 +68,7 @@ Check: automated, by the stand-in's recorded requests and the status line.
 - **THEN** no `count` entry other than `count 2` is written before the next successful read
 
 ### Requirement: Following moves
-When the app receives an event that calls for a read ("Which events call for a read"), it SHALL request the overview at once, or after the read in progress ("One read at a time"). Within 2 seconds of receiving the event it SHALL show the result of an overview request the server received after sending that event, when the server answers each overview request within 0.5 seconds.
+When the app receives an event that calls for a read ("Which events call for a read"), it SHALL request the overview at once, or after the open read ("One read at a time"). Within 2 seconds of receiving the event it SHALL show the result of an overview request the server received after sending that event, when the server answers each overview request within 0.5 seconds.
 
 Check: automated, by the status line, `count` log entries and the times of the stand-in's events and recorded requests.
 
@@ -122,6 +122,11 @@ Check: automated, with the stand-in delaying its overview answer and sending eve
 - **WHEN** an event `E1` calls for that read, during the delay the stand-in sends `E2`, and the delayed answer has `last_event` `E2`
 - **THEN** the stand-in receives no further overview request within 3 seconds after that answer
 
+#### Scenario: An older event does not undo the read
+- **GIVEN** the app is connected with 0 waiting, its last answer had `last_event` `E1`, and the stand-in holds its next overview answer for 2 seconds, an answer with `last_event` `E3` that lists no card
+- **WHEN** an event `E3` calls for that read, and during the delay the stand-in sends a `card.moved` event with the older id `E2`, moving `task-0001` on `alpha` to `approve`
+- **THEN** once the answer has arrived the status line shows 0 waiting, and the stand-in receives no further overview request within 3 seconds
+
 #### Scenario: A move during the read is kept
 - **GIVEN** the app is connected with 0 waiting, and the stand-in holds its next overview answer for 2 seconds, an answer with `last_event` `E1` that lists no card
 - **WHEN** an event `E1` calls for that read, during the delay the stand-in moves `task-0001` on `alpha` to `approve` with event `E2`, and its next answer lists that card
@@ -138,9 +143,9 @@ Check: automated, by moving cards on the stand-in while the stream is down.
 - **THEN** after the reconnect the log has `reread connect` and the status line shows 3 waiting
 
 ### Requirement: Periodic re-read
-While connected, the app SHALL make a full read 60 seconds after the last read was answered, logged `reread periodic`, so that the count corrects itself even if an event is lost. Every answered read, whatever started it, SHALL restart the 60 seconds.
+While connected, the app SHALL make a full read 60 seconds after the last read was answered, logged `reread periodic`, so that the count corrects itself even if an event is lost. Every answered read, whatever started it, SHALL restart the 60 seconds. When they fall due while a read is open, the periodic read SHALL be dropped, not kept waiting: the open read restarts them when answered.
 
-Check: automated, with the stand-in changing its overview without an event; slow (about one to three minutes).
+Check: automated, with the stand-in changing its overview without an event; slow (one to three minutes).
 
 #### Scenario: Lost event corrected
 - **GIVEN** the app is connected with 0 waiting
@@ -151,6 +156,11 @@ Check: automated, with the stand-in changing its overview without an event; slow
 - **GIVEN** the app is connected
 - **WHEN** the stand-in sends an event every 30 seconds for 3 minutes, each calling for a read
 - **THEN** no `reread periodic` entry is written in those 3 minutes
+
+#### Scenario: The interval falls due during a read
+- **GIVEN** the app is connected, its last read was answered 50 seconds ago, and the stand-in will hold its answer to the next overview request for 15 seconds
+- **WHEN** an event calls for a read, so that the 60 seconds fall due while that request is open, and the stand-in then sends no event
+- **THEN** after the stand-in has answered, it receives no overview request until 60 seconds after that answer, receives one between 60 and 61 seconds after it, and the log has no `reread periodic` entry before that one
 
 ### Requirement: What the app knows about a waiting card
 For each listed waiting card the app SHALL hold its id, board key, title, lane, its board's name (`board_name`), the lane's name (`lane_name`), and whether it asks for an answer (spec `question-banners`). It SHALL list the cards that ask first and then the others, each in the order of the answer.
@@ -225,7 +235,7 @@ Check: automated, by the stand-in's recorded overview requests after the message
 - **THEN** the stand-in receives no overview request within 3 seconds
 
 ### Requirement: One read at a time
-The app SHALL have at most one overview request open at any moment, whatever started it: connecting, an event or the interval. A read wanted while one is open SHALL wait for it, and at most one read SHALL wait. A lost connection, `Try again`, a wake and an address change SHALL end the open read before the next attempt sends its own.
+The app SHALL have at most one overview request open at any moment, whatever started it. A read wanted for an event while one is open SHALL wait for it, and at most one SHALL wait; a periodic read never waits ("Periodic re-read"). A lost connection, `Try again`, a wake and an address change SHALL end the open read before the next attempt sends its own.
 
 Check: automated, by the times of the overview requests the stand-in receives and answers.
 
@@ -234,7 +244,7 @@ Check: automated, by the times of the overview requests the stand-in receives an
 - **WHEN** the stand-in sends 20 events, 100 milliseconds apart, each calling for a read
 - **THEN** every overview request the stand-in receives arrives after it sent its answer to the one before, and from the first event to 3 seconds after the last it receives at most 4 overview requests
 
-#### Scenario: The interval waits for an open read
+#### Scenario: The interval adds no read during an open read
 - **GIVEN** the app is connected, its last read was answered 59 seconds ago, and the stand-in will answer the next overview request after 5 seconds
 - **WHEN** an event calls for a read just then
 - **THEN** the stand-in receives no second overview request while the first is open
