@@ -121,7 +121,7 @@ Check: automated, with two stand-ins, through the window's accessibility tree an
 - **THEN** within 2 seconds the window no longer shows `Stand-in A board`, and no `explain connecting` entry is written
 
 ### Requirement: Waiting list in the explanation
-The explanation's list of waiting cards SHALL be headed `Waiting for you` while connected. While not connected, it SHALL keep the last known cards, headed `Last known: N waiting (not connected)`. Before the first successful full read since launch or an address change, it SHALL show no list.
+The explanation's list of waiting cards SHALL be headed `Waiting for you` while connected and SHALL show at most ten cards, each `<id>  <title>` with `<board name> · <lane name>` beside it, then `and N more`. While not connected, it SHALL keep the last known cards, headed `Last known: N waiting (not connected)`. Before the first successful full read since launch or an address change, it SHALL show no list.
 
 Check: automated, through the window's accessibility tree.
 
@@ -129,6 +129,11 @@ Check: automated, through the window's accessibility tree.
 - **GIVEN** the stand-in has 2 waiting cards and answers `GET /` with 404
 - **WHEN** the board window opens
 - **THEN** the list is headed `Waiting for you` and holds the 2 cards
+
+#### Scenario: Cards of two workflows in the list
+- **GIVEN** the stand-in answers `GET /` with 404, and its overview lists `task-0003` on `alpha` with `board_name` `Alpha project` and `lane_name` `Approve`, and `doc-0002` on `docs` with `board_name` `Document review` and `lane_name` `Awaiting decision`
+- **WHEN** the board window opens
+- **THEN** the list holds `task-0003` with `Alpha project · Approve` and `doc-0002` with `Document review · Awaiting decision`
 
 #### Scenario: Last known list
 - **GIVEN** the window shows the no-web-app explanation with 2 waiting cards
@@ -244,3 +249,13 @@ Check: automated, with a stand-in page that stores a value and shows it.
 - **GIVEN** the window shows a stand-in page that stores a random value in its local storage and shows the stored value
 - **WHEN** the app is quit and launched again
 - **THEN** the page shows the same value
+
+### Requirement: A listed card is read out with its board and lane
+Each card in the explanation's list of waiting cards SHALL be one accessibility element whose text holds the card's id, its title, its board's name and its lane's name.
+
+Check: automated, through the window's accessibility tree.
+
+#### Scenario: List item names its board and lane
+- **GIVEN** the stand-in answers `GET /` with 404, and its overview lists `doc-0002` titled `Pricing page draft` on `docs` with `board_name` `Document review` and `lane_name` `Awaiting decision`
+- **WHEN** the board window opens
+- **THEN** the accessible text of `doc-0002`'s list item contains `doc-0002`, `Pricing page draft`, `Document review` and `Awaiting decision`
