@@ -321,3 +321,45 @@ private func waiting(_ id: String) -> WaitingCard {
         }
     }
 }
+
+@Suite struct BannerDestinationTests {
+    @Test func cardBannerDeepLinksToCard() {
+        let request = BannerRequest.card(waiting("task-0007"))
+        let destination = BannerDestination.from(request)
+        #expect(destination == .card(CardRef(board: "alpha", card: "task-0007")))
+        if case .card(let ref) = destination {
+            #expect(
+                ServerAddress.standard.targetURL(boardKey: ref.board, cardID: ref.card).absoluteString
+                    == "http://127.0.0.1:4100/boards/alpha/cards/task-0007")
+        }
+    }
+
+    @Test func summaryBannerOpensRoot() {
+        let request = BannerRequest.summary([
+            CardRef(board: "alpha", card: "task-0001"), CardRef(board: "beta", card: "task-0002"),
+        ])
+        #expect(BannerDestination.from(request) == .root)
+        #expect(
+            BannerDestination.from(identifier: BannerLedger.summaryIdentifier, board: "alpha", card: "task-0001")
+                == .root)
+    }
+
+    @Test func validatesAndFallsBackCleanly() {
+        #expect(
+            BannerDestination.from(identifier: "needs-input.beta.task-0009", board: "beta", card: nil)
+                == .card(CardRef(board: "beta", card: "task-0009")))
+        #expect(
+            BannerDestination.from(identifier: "needs-input.beta.task-0009", board: "beta", card: "")
+                == .board(key: "beta"))
+        #expect(
+            BannerDestination.from(identifier: "needs-input.beta.task-0009", board: "beta", card: "..")
+                == .board(key: "beta"))
+        #expect(BannerDestination.from(identifier: "other", board: "beta", card: "task\n1") == .board(key: "beta"))
+        #expect(
+            BannerDestination.from(identifier: "needs-input.beta.task-0009", board: nil, card: "task-0009") == .root)
+        #expect(
+            BannerDestination.from(identifier: "needs-input.beta.task-0009", board: "..", card: "task-0009") == .root)
+        #expect(
+            BannerDestination.from(identifier: "needs-input.beta.task-0009", board: "", card: "task-0009") == .root)
+    }
+}

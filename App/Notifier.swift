@@ -85,7 +85,7 @@ import UserNotifications
 
 /// The notification centre's delegate: foreground presentation and clicks; and opening the system's settings.
 @MainActor final class Notifier: NSObject, UNUserNotificationCenterDelegate {
-    var onOpenBoard: ((String?) -> Void)?
+    var onOpen: ((BannerDestination) -> Void)?
 
     /// Must be called before launch finishes, so that a click that launches the app is delivered.
     func install() {
@@ -112,9 +112,14 @@ import UserNotifications
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
-        let board = response.notification.request.content.userInfo["board"] as? String
+        let request = response.notification.request
+        let info = request.content.userInfo
+        let destination = BannerDestination.from(
+            identifier: request.identifier,
+            board: info["board"] as? String,
+            card: info["card"] as? String)
         await MainActor.run {
-            self.onOpenBoard?(board)
+            self.onOpen?(destination)
         }
     }
 }

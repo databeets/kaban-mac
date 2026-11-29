@@ -77,8 +77,38 @@ import Testing
             #expect(verdict(url) == .allow, "\(url)")
         }
         #expect(verdict("http://localhost:8080/") == .blocked(URL(string: "http://localhost:8080/")!))
-        #expect(verdict("http://127.0.0.1/", clicked: true) == .external(URL(string: "http://127.0.0.1/")!))
+        // The web app's token dialog links from `localhost` to `127.0.0.1` on the same port, so it stays in-window.
+        #expect(verdict("http://127.0.0.1/", clicked: true) == .allow)
+        #expect(verdict("http://127.0.0.1:80/", clicked: false) == .allow)
+        #expect(verdict("http://127.0.0.1:8080/", clicked: true) == .external(URL(string: "http://127.0.0.1:8080/")!))
         #expect(verdict("https://localhost/") == .blocked(URL(string: "https://localhost/")!))
+    }
+
+    @Test func localhostAllowsSamePortLoopbackIPAndExemptsContentRules() throws {
+        let localhost = try #require(ServerAddress(parsing: "http://localhost:4100"))
+        func verdict(_ text: String, mainFrame: Bool = true, clicked: Bool = true) -> NavigationVerdict {
+            NavigationRules.verdict(
+                for: URL(string: text), mainFrame: mainFrame, userClicked: clicked, address: localhost)
+        }
+        #expect(verdict("http://127.0.0.1:4100/") == .allow)
+        #expect(verdict("http://127.0.0.1:4100/boards/alpha/cards/task-0001", clicked: false) == .allow)
+        #expect(verdict("http://127.0.0.1:4100/frame", mainFrame: false, clicked: false) == .allow)
+        #expect(verdict("http://127.0.0.1:4999/") == .external(URL(string: "http://127.0.0.1:4999/")!))
+        #expect(verdict("https://127.0.0.1:4100/") == .external(URL(string: "https://127.0.0.1:4100/")!))
+        #expect(verdict("http://127.0.0.1/") == .external(URL(string: "http://127.0.0.1/")!))
+
+        #expect(try exempted("http://localhost:4100/app.js", by: localhost))
+        #expect(try exempted("http://127.0.0.1:4100/app.js", by: localhost))
+        #expect(try !exempted("http://127.0.0.1:41000/app.js", by: localhost))
+        #expect(try !exempted("http://127.0.0.1:4999/app.js", by: localhost))
+        #expect(try !exempted("https://127.0.0.1:4100/app.js", by: localhost))
+        #expect(try !exempted("http://127.0.0.1.evil.org:4100/", by: localhost))
+
+        let port80 = try #require(ServerAddress(parsing: "HTTP://LOCALHOST:80"))
+        #expect(try exempted("http://127.0.0.1/", by: port80))
+        #expect(try exempted("http://127.0.0.1:80/app.js", by: port80))
+        #expect(try !exempted("http://127.0.0.1:8080/", by: port80))
+        #expect(try !exempted("http://localhost:4100/", by: address))
     }
 
     /// Whether a load of `url` is exempt from the content rules' block, matched as WebKit matches `url-filter`

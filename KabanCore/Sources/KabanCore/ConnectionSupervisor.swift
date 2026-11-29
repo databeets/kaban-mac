@@ -98,6 +98,7 @@ public actor ConnectionSupervisor {
     /// "Try again": an attempt at once, without waiting for the retry delay.
     public func tryAgain() {
         guard started, phase != .connected else { return }
+        failures = 0
         restart()
     }
 

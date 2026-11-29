@@ -25,9 +25,8 @@ import Observation
     @ObservationIgnored private var started = false
     /// Held for as long as the app runs; see `start()`.
     @ObservationIgnored private var timerActivity: (any NSObjectProtocol)?
-    /// A board asked for before launch finished (a banner click that launched the app): `nil` for none, `.some(nil)`
-    /// for the board window at `/`.
-    @ObservationIgnored private var boardBeforeStart: String??
+    /// A destination asked for before launch finished (a banner click that launched the app): `nil` for none.
+    @ObservationIgnored private var destinationBeforeStart: BannerDestination?
 
     private init() {
         let settings = AppSettings()
@@ -60,7 +59,7 @@ import Observation
             }
         }
         notifications.onPermissionChange = { [weak self] permission in self?.permission = permission }
-        notifier.onOpenBoard = { [weak self] key in self?.showBoard(key) }
+        notifier.onOpen = { [weak self] destination in self?.open(destination) }
     }
 
     /// Before launch finishes: the notification delegate, and the white icon before anything is shown.
@@ -92,12 +91,12 @@ import Observation
             await supervisor.start()
         }
         // A login launch opens no window, unless a banner click asked for one (spec `board-window`).
-        if let wanted = boardBeforeStart {
-            board.show(boardKey: wanted)
+        if let wanted = destinationBeforeStart {
+            destinationBeforeStart = nil
+            open(wanted)
         } else if launchKind == .byPerson {
             board.show(boardKey: nil)
         }
-        boardBeforeStart = nil
     }
 
     private func apply(_ next: ConnectionSnapshot) {
@@ -122,12 +121,20 @@ import Observation
         Task { await supervisor.wake() }
     }
 
-    func showBoard(_ key: String?) {
+    func open(_ destination: BannerDestination) {
         guard started else {
-            boardBeforeStart = .some(key)
+            destinationBeforeStart = destination
             return
         }
-        board.show(boardKey: key)
+        switch destination {
+        case .root: board.show(boardKey: nil)
+        case .board(let key): board.show(boardKey: key)
+        case .card(let ref): board.show(boardKey: ref.board, cardID: ref.card)
+        }
+    }
+
+    func showBoard(_ key: String?) {
+        open(key.map { .board(key: $0) } ?? .root)
     }
 
     /// Clicking the Dock icon: bring the window forward without reloading, or open it at `/`.
@@ -205,6 +212,7 @@ import Observation
     }
 
     func stop() {
+        board.teardown()
         Task { await supervisor.stop() }
     }
 }

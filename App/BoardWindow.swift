@@ -9,6 +9,7 @@ import WebKit
     enum Content: Equatable {
         case explanation(ExplanationCase)
         case page
+        case rulesFailed
     }
 
     private(set) var content: Content = .explanation(.connecting)
@@ -31,11 +32,13 @@ import WebKit
     }
 
     var isOpen: Bool { window?.isVisible ?? false }
+    private var webAddress: ServerAddress { host?.activeAddress ?? address }
 
     private func makeWindow() -> NSWindow {
         if let window { return window }
         let host = WebViewHost(address: address, log: log)
         host.onStopped = { [weak self] in self?.showExplanation(.stopped) }
+        host.onRulesFailed = { [weak self] in self?.showRulesFailed() }
         self.host = host
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
@@ -57,11 +60,12 @@ import WebKit
         return window
     }
 
-    /// Shows the window at `/boards/<key>`, or at `/`. A page already shown is pointed at the address in place.
-    func show(boardKey: String?) {
+    /// Shows the window at `/boards/<key>/cards/<id>`, `/boards/<key>`, or `/`. A page already shown is pointed at
+    /// the address in place.
+    func show(boardKey: String?, cardID: String? = nil) {
         let window = makeWindow()
         let opening = !window.isVisible
-        let url = boardKey.map { address.boardURL(key: $0) } ?? address.rootURL
+        let url = webAddress.targetURL(boardKey: boardKey, cardID: cardID)
         if window.isVisible, content == .page, let host {
             host.load(url)
         } else {
@@ -88,12 +92,13 @@ import WebKit
     /// `Try again` and `Reload`: check for the web app again at once.
     func recheck() {
         model?.tryAgain()
-        check(then: host?.currentURL.flatMap { address.isSameOrigin($0) ? $0 : nil } ?? wanted ?? address.rootURL)
+        check(
+            then: host?.currentURL.flatMap { address.isWebOrigin($0) ? $0 : nil } ?? wanted ?? webAddress.rootURL)
     }
 
     func connectionChanged() {
         guard isOpen, case .explanation(let shown) = content, shown != .stopped else { return }
-        check(then: wanted ?? address.rootURL)
+        check(then: wanted ?? webAddress.rootURL)
     }
 
     func addressChanged(_ newAddress: ServerAddress) {
@@ -101,6 +106,11 @@ import WebKit
         host?.setAddress(newAddress)
         wanted = nil
         if isOpen { check(then: newAddress.rootURL) } else { content = .explanation(.connecting) }
+    }
+
+    func teardown() {
+        checkTask?.cancel()
+        host?.teardown()
     }
 
     private func check(then url: URL) {
@@ -128,6 +138,11 @@ import WebKit
         if explanation != .stopped { host?.clear() }
     }
 
+    private func showRulesFailed() {
+        content = .rulesFailed
+        host?.clear()
+    }
+
     func windowWillClose(_ notification: Notification) {
         checkTask?.cancel()
         host?.clear()
@@ -149,9 +164,38 @@ struct BoardWindowView: View {
                 }
             case .explanation(let explanation):
                 ExplanationView(board: board, explanation: explanation)
+            case .rulesFailed:
+                RulesFailedView(board: board)
             }
         }
         .frame(minWidth: 480, minHeight: 360)
+    }
+}
+
+struct RulesFailedView: View {
+    let board: BoardWindowModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Couldn't open the board.")
+                .font(.title3)
+                .accessibilityIdentifier("board.rulesFailed")
+            Text("The board window couldn't load its origin safety rules.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Try again") { board.recheck() }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("board.tryAgain")
+                Button("Open Settings") { board.model?.openSettings() }
+                    .accessibilityIdentifier("board.openSettings")
+            }
+            WaitingListView(snapshot: board.model?.snapshot)
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("board.explanation")
     }
 }
 

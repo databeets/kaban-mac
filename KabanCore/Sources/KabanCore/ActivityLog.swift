@@ -122,8 +122,8 @@ public enum ActivityEntry: Sendable, Equatable {
         parts.password = nil
         parts.query = nil
         parts.fragment = nil
-        // Same scheme, host and port, with port 80 equal whether written or not.
-        if !server.isSameOrigin(url) { parts.percentEncodedPath = "" }
+        // Same scheme, host and port, with port 80 equal whether written or not (and 127.0.0.1 on localhost).
+        if !server.isWebOrigin(url) { parts.percentEncodedPath = "" }
         return parts.string ?? scheme + ":"
     }
 

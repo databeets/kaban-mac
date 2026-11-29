@@ -2,11 +2,14 @@ import AppKit
 import KabanCore
 import SwiftUI
 import WebKit
+import os
 
 /// Owns the board window's `WKWebView` and is its navigation and UI delegate: only the server's origin is
 /// loaded, other sites go to the default app, new-window requests never open a window, and a content rule list
 /// blocks every load from another origin (design decision 13).
 @MainActor final class WebViewHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private static let logger = Logger(subsystem: OSLogSink.subsystem, category: LogCategory.window.rawValue)
+
     /// How recent the person's own mouse or key input must be for a `.linkActivated` action to count as their click:
     /// WebKit reports a script's `element.click()` as `.linkActivated` too.
     static let clickWindow: TimeInterval = 2
@@ -33,11 +36,15 @@ import WebKit
 
     let webView: WKWebView
     private(set) var address: ServerAddress
+    /// Tracks whether the web view has switched from `localhost` to `127.0.0.1` so subsequent loads preserve origin.
+    private(set) var activeAddress: ServerAddress
     private let log: any ActivityLogSink
     private var ruleList: WKContentRuleList?
     private var ruleTask: Task<Void, Never>?
+    private(set) var rulesFailed = false
     private var pending: URL?
     var onStopped: (() -> Void)?
+    var onRulesFailed: (() -> Void)?
     private var inputMonitor: Any?
     private var lastInput: Date?
 
@@ -50,11 +57,17 @@ import WebKit
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == WebViewHost.openMessage, let text = message.body as? String, let url = URL(string: text)
         else { return }
-        carryOut(NavigationRules.verdict(for: url, mainFrame: true, userClicked: false, address: address))
+        let verdict = NavigationRules.verdict(for: url, mainFrame: true, userClicked: false, address: address)
+        if case .allow = verdict {
+            load(url)
+        } else {
+            carryOut(verdict)
+        }
     }
 
     init(address: ServerAddress, log: any ActivityLogSink) {
         self.address = address
+        self.activeAddress = address
         self.log = log
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
@@ -85,11 +98,29 @@ import WebKit
         compileRules()
     }
 
+    isolated deinit {
+        ruleTask?.cancel()
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: WebViewHost.openMessage)
+    }
+
+    func teardown() {
+        ruleTask?.cancel()
+        ruleTask = nil
+        if let inputMonitor {
+            NSEvent.removeMonitor(inputMonitor)
+            self.inputMonitor = nil
+        }
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: WebViewHost.openMessage)
+        clear()
+    }
+
     var currentURL: URL? { webView.url }
 
     func setAddress(_ newAddress: ServerAddress) {
         guard newAddress != address else { return }
         address = newAddress
+        activeAddress = newAddress
         clear()
         compileRules()
     }
@@ -100,18 +131,33 @@ import WebKit
         let controller = webView.configuration.userContentController
         controller.removeAllContentRuleLists()
         ruleList = nil
+        rulesFailed = false
         ruleTask?.cancel()
         ruleTask = Task { [weak self] in
-            let list: WKContentRuleList?
+            let compiled: WKContentRuleList?
             do {
-                list = try await WKContentRuleListStore.default().compileContentRuleList(
+                compiled = try await WKContentRuleListStore.default().compileContentRuleList(
                     forIdentifier: "kaban-loopback-only", encodedContentRuleList: source)
             } catch {
-                // Without the rules nothing is loaded: the window keeps refusing other origins by staying empty.
-                assertionFailure("content rules did not compile: \(error)")
-                list = nil
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                let ns = error as NSError
+                WebViewHost.logger.error(
+                    "content rules did not compile: \(ns.domain, privacy: .public) \(ns.code) \(ns.localizedDescription, privacy: .public)"
+                )
+                guard let self, self.address == address else { return }
+                self.markRulesFailed()
+                return
             }
-            guard let self, self.address == address, let list else { return }
+            guard !Task.isCancelled else { return }
+            guard let list = compiled else {
+                WebViewHost.logger.error("content rules did not compile: empty rule list")
+                guard let self, self.address == address else { return }
+                self.markRulesFailed()
+                return
+            }
+            guard let self, self.address == address else { return }
+            self.ruleTask = nil
+            self.rulesFailed = false
             controller.add(list)
             self.ruleList = list
             if let pending = self.pending {
@@ -121,11 +167,23 @@ import WebKit
         }
     }
 
+    private func markRulesFailed() {
+        ruleTask = nil
+        rulesFailed = true
+        let hadPending = pending != nil
+        pending = nil
+        if hadPending { onRulesFailed?() }
+    }
+
     /// Loads a server page; waits for the content rules if they are not ready yet.
     func load(_ url: URL) {
-        guard address.isSameOrigin(url) else { return }
+        guard address.isWebOrigin(url) else { return }
+        if address.host == "localhost", url.host?.lowercased() == "127.0.0.1" {
+            activeAddress = address.loopbackIPAddress
+        }
         guard ruleList != nil else {
             pending = url
+            if rulesFailed { compileRules() }
             return
         }
         webView.load(URLRequest(url: url))
@@ -165,6 +223,9 @@ import WebKit
             for: url, mainFrame: mainFrame, userClicked: personClicked(navigationAction),
             address: address)
         if case .allow = verdict {
+            if mainFrame, address.host == "localhost", url?.host?.lowercased() == "127.0.0.1" {
+                activeAddress = address.loopbackIPAddress
+            }
             // A request for a new window (no target frame) is loaded, and logged, by `createWebViewWith`.
             if navigationAction.targetFrame?.isMainFrame == true, let url { log.write(.load(url, server: address)) }
             decisionHandler(.allow)
@@ -182,7 +243,7 @@ import WebKit
             for: navigationAction.request.url, mainFrame: true,
             userClicked: personClicked(navigationAction), address: address)
         if case .allow = verdict, let url = navigationAction.request.url {
-            webView.load(URLRequest(url: url))
+            load(url)
         } else {
             carryOut(verdict)
         }

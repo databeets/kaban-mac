@@ -181,6 +181,11 @@ private func ref(_ board: String, _ id: String) -> CardRef {
         #expect(
             ActivityEntry.blocked(URL(string: "http://localhost:8080/boards/a")!, server: port80).message
                 == "blocked http://localhost:8080")
+        let localhost = try #require(ServerAddress(parsing: "http://localhost:4999"))
+        #expect(
+            ActivityEntry.load(
+                URL(string: "http://127.0.0.1:4999/boards/beta/cards/task-0002?q=zebracorn#f")!, server: localhost
+            ).message == "load http://127.0.0.1:4999/boards/beta/cards/task-0002")
     }
 
     /// For a scheme other than `http` and `https` the rest of the address is content, not a place: only the scheme

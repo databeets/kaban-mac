@@ -55,11 +55,46 @@ public struct ServerAddress: Hashable, Sendable, CustomStringConvertible {
         url(path: "/boards/" + ServerAddress.pathComponent(key))
     }
 
+    /// The page for one card on a board: `/boards/<key>/cards/<id>`.
+    public func cardURL(board: String, card: String) -> URL {
+        url(path: "/boards/\(ServerAddress.pathComponent(board))/cards/\(ServerAddress.pathComponent(card))")
+    }
+
+    /// Resolves a board or card target to its page URL, falling back to the board page or `/` when a segment is
+    /// missing or invalid.
+    public func targetURL(boardKey: String?, cardID: String? = nil) -> URL {
+        guard let board = ServerAddress.validPathSegment(boardKey) else { return rootURL }
+        guard let card = ServerAddress.validPathSegment(cardID) else { return boardURL(key: board) }
+        return cardURL(board: board, card: card)
+    }
+
+    /// This address with host `127.0.0.1` on the same port (the same value when `host` is already `127.0.0.1`).
+    public var loopbackIPAddress: ServerAddress {
+        host == "127.0.0.1" ? self : ServerAddress(validHost: "127.0.0.1", port: port)
+    }
+
     /// Whether a URL has exactly this address's scheme, host and port.
     public func isSameOrigin(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "http", let urlHost = url.host?.lowercased() else { return false }
         let urlPort = url.port ?? 80
         return urlHost == host && urlPort == port
+    }
+
+    /// Whether a URL is on this server's origin for the board window: the server's exact origin, or `127.0.0.1` on
+    /// the same scheme and port when configured with `localhost` (so the web app's token link stays in the window
+    /// instead of opening the browser).
+    public func isWebOrigin(_ url: URL) -> Bool {
+        if isSameOrigin(url) { return true }
+        guard host == "localhost", url.scheme?.lowercased() == "http", url.host?.lowercased() == "127.0.0.1"
+        else { return false }
+        return (url.port ?? 80) == port
+    }
+
+    static func validPathSegment(_ text: String?) -> String? {
+        guard let text, !text.isEmpty, text != ".", text != "..",
+            text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        return text
     }
 
     static func pathComponent(_ text: String) -> String {

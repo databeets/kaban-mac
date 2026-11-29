@@ -35,6 +35,40 @@ public struct BannerRequest: Equatable, Sendable {
     }
 }
 
+/// Where clicking a delivered banner opens the board window.
+public enum BannerDestination: Equatable, Sendable {
+    case root
+    case board(key: String)
+    case card(CardRef)
+
+    /// Extracts the destination from a banner's identifier and `userInfo` fields, falling back safely when a field
+    /// is missing or not a valid path segment.
+    public static func from(identifier: String, board: String?, card: String?) -> BannerDestination {
+        if identifier == BannerLedger.summaryIdentifier { return .root }
+        guard let board = ServerAddress.validPathSegment(board) else { return .root }
+        if let card = ServerAddress.validPathSegment(card) {
+            return .card(CardRef(board: board, card: card))
+        }
+        // Banners of the first build carried only `board` in `userInfo`; the card id (no dots) ended the identifier.
+        if card == nil, identifier.hasPrefix("needs-input.") {
+            let rest = identifier.dropFirst("needs-input.".count)
+            if let dot = rest.lastIndex(of: "."), String(rest[..<dot]) == board,
+                let card = ServerAddress.validPathSegment(String(rest[rest.index(after: dot)...]))
+            {
+                return .card(CardRef(board: board, card: card))
+            }
+        }
+        return .board(key: board)
+    }
+
+    public static func from(_ request: BannerRequest) -> BannerDestination {
+        from(
+            identifier: request.identifier,
+            board: request.userInfo["board"]?.first,
+            card: request.userInfo["card"]?.first)
+    }
+}
+
 /// The system's notification centre, as the core needs it: `UNUserNotificationCenter` in the app, a fake in tests.
 @MainActor public protocol NotificationCenterClient: AnyObject {
     func permissions() async -> NotificationPermissions

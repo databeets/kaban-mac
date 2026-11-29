@@ -20,7 +20,7 @@ public enum NavigationRules {
         for url: URL?, mainFrame: Bool, userClicked: Bool, address: ServerAddress
     ) -> NavigationVerdict {
         guard let url else { return .ignore }
-        if address.isSameOrigin(url) { return .allow }
+        if address.isWebOrigin(url) { return .allow }
         let scheme = url.scheme?.lowercased() ?? ""
         if scheme == "about" {
             return ["about:blank", "about:srcdoc"].contains(url.absoluteString) ? .allow : .blocked(url)
@@ -29,15 +29,22 @@ public enum NavigationRules {
         return .external(url)
     }
 
-    /// The content rule list for the web view: block every load, then exempt the server's origin and inline
-    /// `data:` and `blob:` resources, so a page cannot load anything from another origin.
+    /// The content rule list for the web view: block every load, then exempt the server's origin (including
+    /// `127.0.0.1` when configured with `localhost`) and inline `data:` and `blob:` resources, so a page cannot load
+    /// anything from another origin.
     public static func contentRules(for address: ServerAddress) -> String {
         // The host is 127.0.0.1 or localhost and the port is digits, so escaping the dots is enough.
-        let host = address.host.replacingOccurrences(of: ".", with: "\\.")
-        var patterns = ["^http://\(host):\(address.port)/"]
-        // WebKit writes a URL on the default port without it (`http://localhost/` for `http://localhost:80/`), so
-        // for port 80 the server's own pages arrive in that form too, and must be exempt in both.
-        if address.port == 80 { patterns.append("^http://\(host)/") }
+        let hosts =
+            address.host == "localhost"
+            ? ["localhost", "127\\.0\\.0\\.1"]
+            : [address.host.replacingOccurrences(of: ".", with: "\\.")]
+        var patterns: [String] = []
+        for host in hosts {
+            patterns.append("^http://\(host):\(address.port)/")
+            // WebKit writes a URL on the default port without it (`http://localhost/` for `http://localhost:80/`), so
+            // for port 80 the server's own pages arrive in that form too, and must be exempt in both.
+            if address.port == 80 { patterns.append("^http://\(host)/") }
+        }
         // WebKit's content-blocker regular expressions have no alternation, hence one rule per pattern.
         patterns += ["^data:", "^blob:"]
         let rules: [[String: Any]] =

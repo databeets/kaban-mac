@@ -53,6 +53,27 @@ import Testing
             address.url(path: KabanClient.overviewPath).absoluteString
                 == "http://localhost:4999/api/v1/overview?group=waiting-on-me&limit=500")
         #expect(address.boardURL(key: "beta").absoluteString == "http://localhost:4999/boards/beta")
+        #expect(
+            address.cardURL(board: "beta", card: "task-0007").absoluteString
+                == "http://localhost:4999/boards/beta/cards/task-0007")
+        #expect(
+            address.targetURL(boardKey: "my board", cardID: "a/b?c#d").absoluteString
+                == "http://localhost:4999/boards/my%20board/cards/a%2Fb%3Fc%23d")
+        #expect(
+            address.targetURL(boardKey: "beta", cardID: nil).absoluteString
+                == "http://localhost:4999/boards/beta")
+        #expect(
+            address.targetURL(boardKey: "beta", cardID: "").absoluteString
+                == "http://localhost:4999/boards/beta")
+        #expect(
+            address.targetURL(boardKey: "beta", cardID: "..").absoluteString
+                == "http://localhost:4999/boards/beta")
+        #expect(
+            address.targetURL(boardKey: "beta", cardID: ".").absoluteString
+                == "http://localhost:4999/boards/beta")
+        #expect(address.targetURL(boardKey: "", cardID: "task-0007").absoluteString == "http://localhost:4999/")
+        #expect(address.targetURL(boardKey: "..", cardID: "task-0007").absoluteString == "http://localhost:4999/")
+        #expect(address.targetURL(boardKey: nil, cardID: "task-0007").absoluteString == "http://localhost:4999/")
     }
 
     @Test func sameOrigin() throws {
@@ -61,11 +82,22 @@ import Testing
         #expect(address.isSameOrigin(URL(string: "HTTP://127.0.0.1:4100/")!))
         #expect(!address.isSameOrigin(URL(string: "http://127.0.0.1:4101/")!))
         #expect(!address.isSameOrigin(URL(string: "http://localhost:4100/")!))
+        #expect(!address.isWebOrigin(URL(string: "http://localhost:4100/")!))
         #expect(!address.isSameOrigin(URL(string: "https://127.0.0.1:4100/")!))
         #expect(!address.isSameOrigin(URL(string: "https://example.org/")!))
         #expect(!address.isSameOrigin(URL(string: "mailto:a@example.org")!))
+        #expect(address.loopbackIPAddress == address)
+
+        let localhost = try #require(ServerAddress(parsing: "http://localhost:4100"))
+        #expect(localhost.loopbackIPAddress.description == "http://127.0.0.1:4100")
+        #expect(!localhost.isSameOrigin(URL(string: "http://127.0.0.1:4100/")!))
+        #expect(localhost.isWebOrigin(URL(string: "http://127.0.0.1:4100/boards/alpha")!))
+        #expect(!localhost.isWebOrigin(URL(string: "http://127.0.0.1:4101/")!))
+        #expect(!localhost.isWebOrigin(URL(string: "https://127.0.0.1:4100/")!))
+
         let port80 = try #require(ServerAddress(parsing: "http://localhost:80"))
         #expect(port80.isSameOrigin(URL(string: "http://localhost/x")!))
+        #expect(port80.isWebOrigin(URL(string: "http://127.0.0.1/x")!))
     }
 }
 

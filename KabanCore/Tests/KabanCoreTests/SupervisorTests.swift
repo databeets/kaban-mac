@@ -887,6 +887,22 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(!streams.contains { $0 > 25 && $0 < 37.9 })
         await h.stop()
     }
+
+    @Test func tryAgainResetsRetryDelay() async {
+        let h = Harness()
+        h.transport.overrideStream(.fail)
+        await h.start()
+        // Failures at 0, 1, 3, 7 and 15 s bring the retry delay to the 10-second steady rate.
+        await h.clock.advance(by: .seconds(16), step: .milliseconds(100))
+        let before = h.transport.requests.filter { $0.path == streamPath }.count
+        await h.supervisor.tryAgain()
+        await settle()
+        #expect(h.transport.requests.filter { $0.path == streamPath }.count == before + 1)
+        // With `failures` reset to 0, the next retry waits 1 second instead of 10.
+        await h.clock.advance(by: .milliseconds(1_200), step: .milliseconds(100))
+        #expect(h.transport.requests.filter { $0.path == streamPath }.count == before + 2)
+        await h.stop()
+    }
 }
 
 @Suite struct SupervisorAddressTests {
