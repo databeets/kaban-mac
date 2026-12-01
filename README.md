@@ -9,7 +9,7 @@ The app:
 - optionally shows a small menu bar item with the count, the waiting cards and the connection state;
 - opens the board itself, the Kaban web app, in a window.
 
-Status: first change built (2026-11-27), apart from the steps that need a person (`docs/manual-steps.md`); the follow-up `use-overview-for-waiting` built (2026-11-28), with its steps at a real server still to do; see `openspec/changes/`.
+Status: built and tested as a universal macOS Release app against a live Kaban server, with Overview Dock badge counts and notification card deep-links (see archived changes in `openspec/changes/archive/` and remaining manual UI checks in `docs/manual-steps.md`).
 
 ## What it needs from the Kaban server
 
@@ -45,7 +45,7 @@ xcodebuild -project KabanMac.xcodeproj -scheme KabanMac -derivedDataPath build/D
 1. Start the Kaban server, as its own README describes. From the server repository's root, for example:
 
    ```
-   KABAN_DATA_DIR=/absolute/path/to/data uv run --project server kaban
+   KABAN_DATA_DIR=/absolute/path/to/data uv run --project server kaban-server
    ```
 
    It listens on `http://127.0.0.1:4100` unless `KABAN_PORT` says otherwise.
@@ -58,7 +58,7 @@ What you see:
 - **The Dock icon** is the white-tile logo while the app is connected. When the app has not been connected for more than ten seconds (the server is stopped or answers with a server error such as 503, or the address is not a Kaban server), it switches to the black-tile logo and the badge goes away; both come back when the connection returns. A server restart shorter than ten seconds changes neither. When the app is not running, the Dock shows the app's own icon, without a badge.
 - **Banners**: a banner "Needs your answer" appears when a waiting card newly asks for your answer while the app runs (or began asking while the app was disconnected), with the board's name and the card's id and title. A card asks while the overview lists it as waiting and it is in Needs input or has an open question: so a card in Approve, Verify or another workflow's gate (such as `Awaiting decision`) gets a banner once a question is opened on it, and a gate card without a question gets none. Cards already asking when the app starts get none. More than three at once make one summary banner. A card's banner is removed when it stops asking (it leaves the lane, or its questions are answered); a card that asks again gets a new banner. A workflow whose question lane has another name than Needs input gets banners only through open questions. Clicking a banner opens the board window at that card's board. After each successful connection the app asks once for alerts, sound and the Dock badge together, whether banners are switched on or off, because the Dock badge needs the permission; the banner switch only decides whether banners are posted. If you refuse, the menu bar item and the status line keep the count, but the Dock shows no badge.
 - **The menu bar item** (off by default; Settings › Show in menu bar) shows the Kaban mark and the count, and a menu with up to ten waiting cards (those that ask for your answer first, then the others, each longest waiting first), each on one line as `<id>  <title> — <board name> · <lane name>`, which VoiceOver reads whole; `and N more` when more wait; the connection state with Try again while not connected, Open Board, Settings… and Quit Kaban.
-- **The board window** shows the Kaban web app served by the server at `/`, or `/boards/<key>` when opened from a banner or a menu entry. Until the server serves the web app (its first slice answers 404 at `/`), the window says "The Kaban server at <address> doesn't serve the board yet.", lists the waiting cards (each with `<board name> · <lane name>` beside it) and offers Try again and Open Settings. While the app is not connected, that list and the menu bar item's menu keep the last known cards under `Last known: N waiting (not connected)`; before the first successful read they show none. Once a page is shown it stays, even if the server stops; View › Reload (⌘R) checks again. Links to other sites that you click open in the default browser; a page's script cannot send anything there (such attempts are blocked and logged). The window loads nothing from anywhere but the server.
+- **The board window** shows the Kaban web app served by the server at `/`, or `/boards/<key>` when opened from a banner or a menu entry. Until the server serves the web app, the window says "The Kaban server at <address> doesn't serve the board yet.", lists the waiting cards (each with `<board name> · <lane name>` beside it) and offers Try again and Open Settings. While the app is not connected, that list and the menu bar item's menu keep the last known cards under `Last known: N waiting (not connected)`; before the first successful read they show none. Once a page is shown it stays, even if the server stops; View › Reload (⌘R) checks again. Links to other sites that you click open in the default browser; a page's script cannot send anything there (such attempts are blocked and logged). The window loads nothing from anywhere but the server.
 - **Open at Login** (Settings › Open at Login, off until you turn it on): Kaban opens when you log in to this Mac account. A launch at login connects and shows the Dock icon and the count, but opens no window; open Kaban from Applications or the Dock to see the board. The checkbox always shows what macOS reports, read again when the settings window opens, when you come back to Kaban with it open, and before acting on a click: if you remove Kaban in System Settings › General › Login Items & Extensions it reads off (and turning it off then simply succeeds), and if macOS needs your approval it says `Kaban needs your approval in Login Items & Extensions.` with an `Open Login Items Settings` button. If macOS refuses this build because it is signed only for local use, the checkbox is disabled with `Open at Login needs a copy of Kaban signed for distribution.`; there is no other way of starting at login.
 - **Settings** (⌘,): the server address (`http://127.0.0.1:<port>` or `http://localhost:<port>`), Show in menu bar, Show banners for questions, whether banners are allowed (with a button to open the system's notification settings when they are not), and a status line such as `Connected to http://127.0.0.1:4100 · 3 waiting`.
 
@@ -139,6 +139,6 @@ During the first build's first run against a server, with the menu bar item swit
 
 The rule since then (design decision 21): no setter writes a value equal to the current one, and observers are told of a change only when there is one. It lives in `SettingsModel` in the core, which `AppSettings` wraps, and is unit-tested. Nothing in the app observes `UserDefaults` itself.
 
-## Licence
+## License
 
-Not chosen yet. Not released.
+[MIT](LICENSE) — Copyright (c) 2026 Dmitry Kachaev.
