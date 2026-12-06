@@ -330,7 +330,7 @@ private func waiting(_ id: String) -> WaitingCard {
         if case .card(let ref) = destination {
             #expect(
                 ServerAddress.standard.targetURL(boardKey: ref.board, cardID: ref.card).absoluteString
-                    == "http://127.0.0.1:4100/boards/alpha/cards/task-0007")
+                    == "http://127.0.0.1:4180/boards/alpha/cards/task-0007")
         }
     }
 

@@ -3,7 +3,7 @@ import Testing
 
 @testable import KabanCore
 
-private let address = "http://127.0.0.1:4100"
+private let address = "http://127.0.0.1:4180"
 
 private func states(_ h: Harness, after count: Int = 0) -> [String] {
     h.messages.dropFirst(count).filter { $0.hasPrefix("state") }

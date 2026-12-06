@@ -5,8 +5,8 @@ public struct ServerAddress: Hashable, Sendable, CustomStringConvertible {
     public let host: String
     public let port: Int
 
-    /// `http://127.0.0.1:4100`, used when no address is set.
-    public static let standard = ServerAddress(validHost: "127.0.0.1", port: 4100)
+    /// `http://127.0.0.1:4180`, used when no address is set.
+    public static let standard = ServerAddress(validHost: "127.0.0.1", port: 4180)
 
     public static let allowedHosts: Set<String> = ["127.0.0.1", "localhost"]
 

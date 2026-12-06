@@ -6,7 +6,7 @@ import Testing
 @Suite struct ClientTests {
     let clock = ManualClock()
 
-    private func client(_ transport: FakeTransport, address: String = "http://127.0.0.1:4100") -> KabanClient {
+    private func client(_ transport: FakeTransport, address: String = "http://127.0.0.1:4180") -> KabanClient {
         KabanClient(address: ServerAddress(parsing: address)!, transport: transport, clock: clock)
     }
 
@@ -176,7 +176,7 @@ import Testing
         let check = await client.checkWebApp()
         #expect(check == .notKaban)
         #expect(ExplanationChooser.choose(check: check, phase: .connected) == .notKaban)
-        #expect(Texts.explanation(.notKaban, address: .standard) == "http://127.0.0.1:4100 is not a Kaban server.")
+        #expect(Texts.explanation(.notKaban, address: .standard) == "http://127.0.0.1:4180 is not a Kaban server.")
     }
 }
 
@@ -186,25 +186,25 @@ import Testing
 
     @Test func formats() {
         let cases: [(ActivityEntry, LogCategory, String)] = [
-            (.state(.connecting, address), .connection, "state connecting http://127.0.0.1:4100"),
-            (.state(.connected, address), .connection, "state connected http://127.0.0.1:4100"),
+            (.state(.connecting, address), .connection, "state connecting http://127.0.0.1:4180"),
+            (.state(.connected, address), .connection, "state connected http://127.0.0.1:4180"),
             (
                 .state(.notConnected(.unreachable), address), .connection,
-                "state not-connected http://127.0.0.1:4100 unreachable"
+                "state not-connected http://127.0.0.1:4180 unreachable"
             ),
             (
                 .state(.notConnected(.notKaban), address), .connection,
-                "state not-connected http://127.0.0.1:4100 not-kaban"
+                "state not-connected http://127.0.0.1:4180 not-kaban"
             ),
             (
                 .state(.notConnected(.refused), address), .connection,
-                "state not-connected http://127.0.0.1:4100 refused"
+                "state not-connected http://127.0.0.1:4180 refused"
             ),
             (
                 .state(.notConnected(.tooOld), address), .connection,
-                "state not-connected http://127.0.0.1:4100 too-old"
+                "state not-connected http://127.0.0.1:4180 too-old"
             ),
-            (.streamSilent(address), .connection, "stream-silent http://127.0.0.1:4100"),
+            (.streamSilent(address), .connection, "stream-silent http://127.0.0.1:4180"),
             (.overrideIgnored(.serverAddress), .connection, "override-ignored serverAddress"),
             (.count(4), .waiting, "count 4"),
             (.reread(.connect), .waiting, "reread connect"),
@@ -220,8 +220,8 @@ import Testing
             (.skipped(ref, .off), .banner, "skipped alpha/task-0007 off"),
             (.skipped(ref, .notAllowed), .banner, "skipped alpha/task-0007 not-allowed"),
             (
-                .load(URL(string: "http://127.0.0.1:4100/boards/beta")!, server: .standard), .window,
-                "load http://127.0.0.1:4100/boards/beta"
+                .load(URL(string: "http://127.0.0.1:4180/boards/beta")!, server: .standard), .window,
+                "load http://127.0.0.1:4180/boards/beta"
             ),
             (.explain(.noWebApp), .window, "explain no-web-app"),
             (.explain(.stopped), .window, "explain stopped"),

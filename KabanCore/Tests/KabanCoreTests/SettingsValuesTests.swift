@@ -5,7 +5,7 @@ import Testing
 @Suite struct SettingsValuesTests {
     @Test func defaults() {
         let values = SettingsValues.kept([:])
-        #expect(values.serverAddress.description == "http://127.0.0.1:4100")
+        #expect(values.serverAddress.description == "http://127.0.0.1:4180")
         #expect(!values.showMenuBarItem)
         #expect(values.showBanners)
     }

@@ -21,9 +21,9 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(h.transport.paths == [streamPath, overviewTarget])
         #expect(!h.transport.paths.contains(where: isBoardRequest))
         #expect(h.count() == 9)
-        #expect(h.messages.contains("state connected http://127.0.0.1:4100"))
+        #expect(h.messages.contains("state connected http://127.0.0.1:4180"))
         #expect(h.messages.filter { $0.hasPrefix("reread") } == ["reread connect"])
-        #expect(h.last?.statusLine == "Connected to http://127.0.0.1:4100 · 9 waiting")
+        #expect(h.last?.statusLine == "Connected to http://127.0.0.1:4180 · 9 waiting")
         await h.stop()
     }
 
@@ -179,7 +179,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         let h = Harness()
         await h.start()
         #expect(await h.connected())
-        #expect(h.last?.statusLine == "Connected to http://127.0.0.1:4100 · 0 waiting")
+        #expect(h.last?.statusLine == "Connected to http://127.0.0.1:4180 · 0 waiting")
         #expect(h.last?.dock == DockState(badge: nil, iconConnected: true))
         await h.stop()
     }
@@ -189,7 +189,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         h.transport.override(overviewTarget, .body(200, "text/html", "<html></html>"))
         await h.start()
         #expect(await eventually { h.last?.phase == .notConnected(.notKaban) })
-        #expect(h.last?.statusLine == "Not connected: http://127.0.0.1:4100 is not a Kaban server")
+        #expect(h.last?.statusLine == "Not connected: http://127.0.0.1:4180 is not a Kaban server")
         #expect(h.last?.iconConnected == false)
         await h.stop()
 
@@ -197,7 +197,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         r.transport.overrideStream(.json(421, "{\"error\":\"x\"}"))
         await r.start()
         #expect(await eventually { r.last?.phase == .notConnected(.refused) })
-        #expect(r.last?.statusLine == "Not connected: the server at http://127.0.0.1:4100 refused this address")
+        #expect(r.last?.statusLine == "Not connected: the server at http://127.0.0.1:4180 refused this address")
         await r.stop()
     }
 
@@ -232,15 +232,15 @@ private func isBoardRequest(_ path: String) -> Bool {
         await h.start()
         await h.clock.advance(by: .milliseconds(9500), step: .milliseconds(500))
         #expect(h.last?.phase == .connecting)
-        #expect(h.last?.statusLine == "Connecting to http://127.0.0.1:4100…")
+        #expect(h.last?.statusLine == "Connecting to http://127.0.0.1:4180…")
         await h.clock.advance(by: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.unreachable))
-        #expect(h.last?.statusLine == "Not connected: can't reach http://127.0.0.1:4100")
+        #expect(h.last?.statusLine == "Not connected: can't reach http://127.0.0.1:4180")
         #expect(h.last?.dock == DockState(badge: nil, iconConnected: false))
         await h.clock.advance(by: .seconds(30), step: .seconds(1))
         #expect(
             h.messages.filter { $0.hasPrefix("state") } == [
-                "state connecting http://127.0.0.1:4100", "state not-connected http://127.0.0.1:4100 unreachable",
+                "state connecting http://127.0.0.1:4180", "state not-connected http://127.0.0.1:4180 unreachable",
             ])
         await h.stop()
     }
@@ -269,8 +269,8 @@ private func isBoardRequest(_ path: String) -> Bool {
         let states = h.messages.dropFirst(before).filter { $0.hasPrefix("state") }
         #expect(
             Array(states) == [
-                "state connecting http://127.0.0.1:4100", "state not-connected http://127.0.0.1:4100 unreachable",
-                "state connected http://127.0.0.1:4100",
+                "state connecting http://127.0.0.1:4180", "state not-connected http://127.0.0.1:4180 unreachable",
+                "state connected http://127.0.0.1:4180",
             ])
         await h.stop()
     }
@@ -302,7 +302,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         let states = h.messages.filter { $0.hasPrefix("state") }
         #expect(
             states == [
-                "state connecting http://127.0.0.1:4100", "state not-connected http://127.0.0.1:4100 unreachable",
+                "state connecting http://127.0.0.1:4180", "state not-connected http://127.0.0.1:4180 unreachable",
             ])
         let streams = h.transport.requests.filter { $0.path == streamPath }.map { ($0.at - start).seconds }
         #expect(streams.count == 2 && streams[1] >= 10 && streams[1] <= 12)
@@ -335,7 +335,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(h.transport.paths.first == streamPath)
         let after = Array(h.messages.dropFirst(before))
         #expect(after.contains("reread connect"))
-        #expect(after.last { $0.hasPrefix("state") } == "state connected http://127.0.0.1:4100")
+        #expect(after.last { $0.hasPrefix("state") } == "state connected http://127.0.0.1:4180")
         await h.stop()
     }
 
@@ -435,7 +435,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(h.last?.phase == .notConnected(.notKaban))
         #expect(h.transport.overviewRequests.count > 5)
         let states = h.messages.dropFirst(before).filter { $0.hasPrefix("state") }
-        #expect(Array(states) == ["state not-connected http://127.0.0.1:4100 not-kaban"])
+        #expect(Array(states) == ["state not-connected http://127.0.0.1:4180 not-kaban"])
         await h.stop()
     }
 
@@ -492,7 +492,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         h.transport.overrideStream(.json(404, "{}"))
         await h.start()
         #expect(await eventually { h.last?.phase == .notConnected(.notKaban) })
-        #expect(h.last?.statusLine == "Not connected: http://127.0.0.1:4100 is not a Kaban server")
+        #expect(h.last?.statusLine == "Not connected: http://127.0.0.1:4180 is not a Kaban server")
         await h.stop()
     }
 }
@@ -520,7 +520,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(h.last?.dock == DockState(badge: 2, iconConnected: true))
         await h.clock.advance(by: .seconds(1), step: .milliseconds(500))
         #expect(h.last?.phase == .notConnected(.unreachable))
-        #expect(h.last?.statusLine == "Not connected: can't reach http://127.0.0.1:4100")
+        #expect(h.last?.statusLine == "Not connected: can't reach http://127.0.0.1:4180")
         #expect(h.last?.dock == DockState(badge: nil, iconConnected: false))
         // Retries go on, and the reason stays the same.
         let attempts = h.transport.requests.filter { $0.path == streamPath }.count
@@ -529,7 +529,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         let states = h.messages.dropFirst(before).filter { $0.hasPrefix("state") }
         #expect(
             Array(states) == [
-                "state connecting http://127.0.0.1:4100", "state not-connected http://127.0.0.1:4100 unreachable",
+                "state connecting http://127.0.0.1:4180", "state not-connected http://127.0.0.1:4180 unreachable",
             ])
         await h.stop()
     }
@@ -572,7 +572,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         await h.clock.advance(by: .seconds(11), step: .milliseconds(500))
         h.transport.overrideStream(.json(502, "{}"))
         await h.clock.advance(by: .seconds(30), step: .milliseconds(500))
-        #expect(h.last?.statusLine == "Not connected: can't reach http://127.0.0.1:4100")
+        #expect(h.last?.statusLine == "Not connected: can't reach http://127.0.0.1:4180")
         #expect(!h.messages.contains { $0.contains("not-kaban") })
         await h.stop()
     }
@@ -587,7 +587,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(explanation == .unreachable)
         #expect(
             Texts.explanation(.unreachable, address: .standard)
-                == "Can't reach the Kaban server at http://127.0.0.1:4100.")
+                == "Can't reach the Kaban server at http://127.0.0.1:4180.")
         #expect(ActivityEntry.explain(.unreachable).message == "explain unreachable")
     }
 
@@ -817,7 +817,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(await h.connected())
         h.transport.clearRequests()
         h.transport.send("data: " + String(repeating: "x", count: SSEParser.lineLimit - 5))
-        #expect(await eventually { h.messages.contains("stream-line-too-long http://127.0.0.1:4100") })
+        #expect(await eventually { h.messages.contains("stream-line-too-long http://127.0.0.1:4180") })
         await h.clock.advance(by: .seconds(1))
         #expect(await eventually { h.transport.paths.contains(overviewTarget) })
         #expect(h.transport.paths.first == streamPath)
@@ -973,7 +973,7 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(await eventually { posts.withLock { $0 }.count == 2 })
         #expect(
             posts.withLock { $0 } == [
-                "http://127.0.0.1:4100 alpha/task-0001", "http://localhost:4999 alpha/task-0002",
+                "http://127.0.0.1:4180 alpha/task-0001", "http://localhost:4999 alpha/task-0002",
             ])
         await supervisor.stop()
     }
@@ -1330,16 +1330,16 @@ private func isBoardRequest(_ path: String) -> Bool {
         #expect(snapshot.menuBarCount == 3)
         snapshot.count = 12
         #expect(snapshot.menuHeading == "12 waiting for you")
-        #expect(snapshot.menuConnectionLine == "Connected to http://127.0.0.1:4100")
+        #expect(snapshot.menuConnectionLine == "Connected to http://127.0.0.1:4180")
     }
 
     /// Spec `app-settings`, "Status line", and `menu-bar-item`, "Menu contents": every reason, in both lines.
     @Test func statusAndMenuLinesForEveryReason() {
         let wording: [(NotConnectedReason, String)] = [
-            (.unreachable, "can't reach http://127.0.0.1:4100"),
-            (.notKaban, "http://127.0.0.1:4100 is not a Kaban server"),
-            (.refused, "the server at http://127.0.0.1:4100 refused this address"),
-            (.tooOld, "the Kaban server at http://127.0.0.1:4100 is too old for this app"),
+            (.unreachable, "can't reach http://127.0.0.1:4180"),
+            (.notKaban, "http://127.0.0.1:4180 is not a Kaban server"),
+            (.refused, "the server at http://127.0.0.1:4180 refused this address"),
+            (.tooOld, "the Kaban server at http://127.0.0.1:4180 is too old for this app"),
         ]
         var snapshot = ConnectionSnapshot.initial(address: .standard)
         for (reason, text) in wording {
@@ -1376,10 +1376,10 @@ private func isBoardRequest(_ path: String) -> Bool {
         let address = ServerAddress.standard
         #expect(
             Texts.explanation(.noWebApp, address: address)
-                == "The Kaban server at http://127.0.0.1:4100 doesn't serve the board yet.")
+                == "The Kaban server at http://127.0.0.1:4180 doesn't serve the board yet.")
         #expect(
             Texts.explanation(.unreachable, address: address)
-                == "Can't reach the Kaban server at http://127.0.0.1:4100.")
+                == "Can't reach the Kaban server at http://127.0.0.1:4180.")
         #expect(Texts.explanation(.stopped, address: address) == "The board stopped.")
         #expect(ExplanationChooser.choose(check: .notServed(status: 404), phase: .connected) == .noWebApp)
         #expect(ExplanationChooser.choose(check: .unreachable, phase: .connecting) == .unreachable)

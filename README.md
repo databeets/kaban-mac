@@ -21,7 +21,7 @@ The Kaban server is a separate project. This app is only a client of its HTTP AP
 
 These three are all the app's own requests. It no longer reads the board list (`/api/v1/boards`) or any board's card list. A server without the overview (it answers 404 there) is reported as `Not connected: the Kaban server at <address> is too old for this app`; the Dock shows no badge, the connection line says the server is too old, the last known cards (if this address was read earlier in the launch) stay listed as for any other loss, and the app keeps retrying, so an updated server is picked up within about 10 seconds. The server's `stream.ping`, every few seconds, lets the app tell a quiet stream from a dead one: once a stream has carried a ping, 15 seconds without a byte count as a lost connection. A ping without a `data:` line is not delivered, as the SSE standard says, so silence is judged only on servers whose pings carry data.
 
-The server listens on `127.0.0.1`, port 4100 by default, and accepts only a `Host` of `127.0.0.1` or `localhost`. The app reads; it never writes to the server itself (the web app in its window does).
+The server listens on `127.0.0.1`, port 4180 by default, and accepts only a `Host` of `127.0.0.1` or `localhost`. The app reads; it never writes to the server itself (the web app in its window does).
 
 ## Building
 
@@ -48,7 +48,7 @@ xcodebuild -project KabanMac.xcodeproj -scheme KabanMac -derivedDataPath build/D
    KABAN_DATA_DIR=/absolute/path/to/data uv run --project server kaban-server
    ```
 
-   It listens on `http://127.0.0.1:4100` unless `KABAN_PORT` says otherwise.
+   It listens on `http://127.0.0.1:4180` unless `KABAN_PORT` says otherwise.
 2. Build and install: `scripts/build.sh && scripts/install.sh`. Then open `~/Applications/Kaban.app` (from Finder, or `open ~/Applications/Kaban.app`). Keep it in the Dock if you like; the app is a normal Dock app.
 3. The board window opens at launch. Closing it leaves the app running with its badge; click the Dock icon, or choose Window › Open Board, to show it again. Quit with ⌘Q.
 
@@ -60,7 +60,7 @@ What you see:
 - **The menu bar item** (off by default; Settings › Show in menu bar) shows the Kaban mark and the count, and a menu with up to ten waiting cards (those that ask for your answer first, then the others, each longest waiting first), each on one line as `<id>  <title> — <board name> · <lane name>`, which VoiceOver reads whole; `and N more` when more wait; the connection state with Try again while not connected, Open Board, Settings… and Quit Kaban.
 - **The board window** shows the Kaban web app served by the server at `/`, or `/boards/<key>` when opened from a banner or a menu entry. Until the server serves the web app, the window says "The Kaban server at <address> doesn't serve the board yet.", lists the waiting cards (each with `<board name> · <lane name>` beside it) and offers Try again and Open Settings. While the app is not connected, that list and the menu bar item's menu keep the last known cards under `Last known: N waiting (not connected)`; before the first successful read they show none. Once a page is shown it stays, even if the server stops; View › Reload (⌘R) checks again. Links to other sites that you click open in the default browser; a page's script cannot send anything there (such attempts are blocked and logged). The window loads nothing from anywhere but the server.
 - **Open at Login** (Settings › Open at Login, off until you turn it on): Kaban opens when you log in to this Mac account. A launch at login connects and shows the Dock icon and the count, but opens no window; open Kaban from Applications or the Dock to see the board. The checkbox always shows what macOS reports, read again when the settings window opens, when you come back to Kaban with it open, and before acting on a click: if you remove Kaban in System Settings › General › Login Items & Extensions it reads off (and turning it off then simply succeeds), and if macOS needs your approval it says `Kaban needs your approval in Login Items & Extensions.` with an `Open Login Items Settings` button. If macOS refuses this build because it is signed only for local use, the checkbox is disabled with `Open at Login needs a copy of Kaban signed for distribution.`; there is no other way of starting at login.
-- **Settings** (⌘,): the server address (`http://127.0.0.1:<port>` or `http://localhost:<port>`), Show in menu bar, Show banners for questions, whether banners are allowed (with a button to open the system's notification settings when they are not), and a status line such as `Connected to http://127.0.0.1:4100 · 3 waiting`.
+- **Settings** (⌘,): the server address (`http://127.0.0.1:<port>` or `http://localhost:<port>`), Show in menu bar, Show banners for questions, whether banners are allowed (with a button to open the system's notification settings when they are not), and a status line such as `Connected to http://127.0.0.1:4180 · 3 waiting`.
 
 One-launch overrides, which change nothing that is kept:
 

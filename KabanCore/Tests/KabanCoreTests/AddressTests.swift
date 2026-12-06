@@ -41,8 +41,8 @@ import Testing
     }
 
     @Test func standardAddress() {
-        #expect(ServerAddress.standard.description == "http://127.0.0.1:4100")
-        #expect(ServerAddress.standard.rootURL.absoluteString == "http://127.0.0.1:4100/")
+        #expect(ServerAddress.standard.description == "http://127.0.0.1:4180")
+        #expect(ServerAddress.standard.rootURL.absoluteString == "http://127.0.0.1:4180/")
     }
 
     @Test func urls() throws {

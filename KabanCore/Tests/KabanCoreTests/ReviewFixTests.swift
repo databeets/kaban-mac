@@ -147,9 +147,9 @@ private func ref(_ board: String, _ id: String) -> CardRef {
     }
 
     @Test func addressesAreLoggedWithoutQueryOrFragment() {
-        #expect(load("http://127.0.0.1:4100/boards/a?x=1") == "load http://127.0.0.1:4100/boards/a")
-        #expect(load("http://127.0.0.1:4100/") == "load http://127.0.0.1:4100/")
-        #expect(load("http://127.0.0.1:4100/boards/a#zebracorn") == "load http://127.0.0.1:4100/boards/a")
+        #expect(load("http://127.0.0.1:4180/boards/a?x=1") == "load http://127.0.0.1:4180/boards/a")
+        #expect(load("http://127.0.0.1:4180/") == "load http://127.0.0.1:4180/")
+        #expect(load("http://127.0.0.1:4180/boards/a#zebracorn") == "load http://127.0.0.1:4180/boards/a")
     }
 
     /// Another site's path can carry anything the page put there: only scheme, host and port are logged.
@@ -159,8 +159,8 @@ private func ref(_ board: String, _ id: String) -> CardRef {
         #expect(!message.contains("zebracorn") && !message.contains("?"))
         #expect(external("https://example.org/zebracorn/title") == "external https://example.org")
         #expect(blocked("http://127.0.0.1:4999/boards/zebracorn") == "blocked http://127.0.0.1:4999")
-        #expect(external("http://localhost:4100/boards/zebracorn") == "external http://localhost:4100")
-        #expect(external("https://127.0.0.1:4100/boards/zebracorn") == "external https://127.0.0.1:4100")
+        #expect(external("http://localhost:4180/boards/zebracorn") == "external http://localhost:4180")
+        #expect(external("https://127.0.0.1:4180/boards/zebracorn") == "external https://127.0.0.1:4180")
         #expect(external("https://example.org:8443/a") == "external https://example.org:8443")
         #expect(external("HTTPS://Example.ORG/Zebracorn") == "external https://example.org")
     }
@@ -168,7 +168,7 @@ private func ref(_ board: String, _ id: String) -> CardRef {
     /// The configured server's own pages keep their path, whatever the letter case and, on port 80, whether or not
     /// the port is written.
     @Test func ownServerKeepsThePath() throws {
-        #expect(load("HTTP://127.0.0.1:4100/boards/beta") == "load http://127.0.0.1:4100/boards/beta")
+        #expect(load("HTTP://127.0.0.1:4180/boards/beta") == "load http://127.0.0.1:4180/boards/beta")
         let port80 = try #require(ServerAddress(parsing: "HTTP://LOCALHOST:80"))
         // The port is written when the address names it.
         for (text, logged) in [
@@ -198,7 +198,7 @@ private func ref(_ board: String, _ id: String) -> CardRef {
         #expect(external("mailto:a@example.org?subject=zebracorn") == "external mailto:")
         #expect(blocked("javascript:alert('zebracorn')") == "blocked javascript:")
         #expect(blocked("ftp://user:pass@x.org/a#b") == "blocked ftp:")
-        #expect(blocked("blob:http://127.0.0.1:4100/1234") == "blocked blob:")
+        #expect(blocked("blob:http://127.0.0.1:4180/1234") == "blocked blob:")
         #expect(blocked("MAILTO:someone@example.com") == "blocked mailto:")
     }
 
@@ -207,15 +207,15 @@ private func ref(_ board: String, _ id: String) -> CardRef {
         #expect(blocked("http://user:pass@example.org:8080/a/b?q=1#f") == "blocked http://example.org:8080")
         #expect(external("https://user@host/path") == "external https://host")
         #expect(external("https://:pass@host/") == "external https://host")
-        let message = load("http://zebracorn:secret@127.0.0.1:4100/boards/a")
-        #expect(message == "load http://127.0.0.1:4100/boards/a")
+        let message = load("http://zebracorn:secret@127.0.0.1:4180/boards/a")
+        #expect(message == "load http://127.0.0.1:4180/boards/a")
         #expect(!message.contains("zebracorn") && !message.contains("secret") && !message.contains("@"))
     }
 
     @Test func newEntries() {
-        #expect(ActivityEntry.streamLineTooLong(.standard).message == "stream-line-too-long http://127.0.0.1:4100")
+        #expect(ActivityEntry.streamLineTooLong(.standard).message == "stream-line-too-long http://127.0.0.1:4180")
         #expect(ActivityEntry.streamLineTooLong(.standard).category == .connection)
-        #expect(ActivityEntry.streamSilent(.standard).message == "stream-silent http://127.0.0.1:4100")
+        #expect(ActivityEntry.streamSilent(.standard).message == "stream-silent http://127.0.0.1:4180")
         #expect(ActivityEntry.streamSilent(.standard).category == .connection)
         #expect(ActivityEntry.withdrawnSummary.message == "withdrawn-summary")
         #expect(ActivityEntry.withdrawnAll.message == "withdrawn-all")
