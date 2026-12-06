@@ -1,6 +1,6 @@
 # Kaban for Mac
 
-A macOS app for Kaban, the kanban board that is the system of record for a personal "AI factory". Each board has a workflow of lanes; a board with the default workflow has seven (Inbox, Propose, Approve, Implement, Verify, Needs input, Archive). A card waits for the owner while it is in a lane of kind `gate`: on the default workflow that is Approve, Verify and Needs input, where Needs input means an agent is waiting for his answer; other workflows have gates of their own, such as `Awaiting decision`.
+A macOS app for Kaban, the kanban board that is the system of record for a personal "AI factory". Each board has a workflow of lanes; a board with the default workflow has eight (Backlog, Inbox, Propose, Approve, Implement, Verify, Needs input, Archive). A card waits for the owner while it is in a lane of kind `gate`: on the default workflow that is Approve, Verify and Needs input, where Needs input means an agent is waiting for his answer; other workflows have gates of their own, such as `Awaiting decision`.
 
 The app:
 
