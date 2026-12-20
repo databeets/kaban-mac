@@ -1,6 +1,26 @@
 # Steps that need a person
 
-These tasks of the changes `add-waiting-badge-and-board-window` and `use-overview-for-waiting` are prepared as far as a command line can take them. Each needs someone at the Mac: to answer a system prompt, grant a permission, look at the Dock or the menu bar, click, or use Icon Composer. Nothing here was done by an agent. When a step is done, tick its task in the change's `tasks.md` (`openspec/changes/add-waiting-badge-and-board-window/` unless the section names `use-overview-for-waiting`) and write what you saw under "Platform notes" in `README.md`.
+These steps are prepared as far as a command line can take them. Each needs someone at the Mac: to answer a system prompt, grant a permission, look at the Dock or the menu bar, click, or use Icon Composer. Nothing here was done by an agent. When a step is done, tick its box in the checklist below and write what you saw under "Platform notes" in `README.md`.
+
+The "Task N.N" labels are the numbers of the task lists of the app's first two changes, which are retired (see [`design-notes.md`](design-notes.md)): plain numbers are the first change's (`add-waiting-badge-and-board-window`), and sections that name `use-overview-for-waiting` are the second change's. "Tick N.N" at the end of a section means its box below. Sections whose task has no box are done in code and are kept as steps for checking it again by hand.
+
+## Still to do
+
+- [ ] 1.4 Notifications, the permission prompt, the Dock badge with notifications refused, and whether permission survives a rebuild (section "Task 1.4 and task 4.6").
+- [ ] 1.5 What UI tests can reach through the Dock, the menu bar and Notification Centre (section "Task 1.5").
+- [ ] 1.7 Dock icon switching as the running app does it, in each icon style, and the icon after quitting (section "Task 1.7").
+- [ ] 4.6 A banner from a real server: its text, its removal, clicking it, and the Dock and settings with notifications refused (section "Task 1.4 and task 4.6").
+- [ ] 5.2 The app icon in Icon Composer, `Resources/AppIcon.icon` (section "Task 5.2").
+- [ ] 5.3 The menu bar mark on a light and a dark menu bar (section "Task 5.3").
+- [ ] 6.2 The whole app against a real server, watching the screen (section "Task 6.2").
+- [ ] 8.1 Registering a login item with the ad-hoc build, where it is listed, and whether a real login sets the login flag (section "Task 8.1").
+- [ ] 8.5 A real log-out and log-in with Open at Login on (section "Task 8.5").
+- [ ] 9.1 The hint `Turn on Show in menu bar to see the count without the Dock badge.` with Badge application icon turned off (step 8 of "Task 1.4 and task 4.6").
+- [ ] 10.4 After a reinstall, record in "Platform notes" where Kaban is listed in System Settings › General › Login Items & Extensions; whether `Open at Login` still reads on is already recorded.
+- [ ] 12.4 With the settings window left open, remove Kaban in Login Items & Extensions, then click back to Kaban: the checkbox reads off and the log has one `login-item` entry.
+- [ ] `use-overview-for-waiting` 6.1 Two workflows against a real server with the overview (section "6.1, two workflows").
+- [ ] `use-overview-for-waiting` 6.2 Open questions on gate cards (section "6.2, open questions on gate cards").
+- [ ] `use-overview-for-waiting` 6.3 A server too old for the app (section "6.3, a server too old for the app").
 
 Commands are run from the repository root unless a step says otherwise. Where a step needs a Kaban server, start one on a scratch data directory, in a second terminal, from the server repository's root:
 
@@ -37,7 +57,7 @@ The Dock draws Kaban's badge only while Kaban's notification badge setting is on
 3. Launch Kaban pointed at the server, banners on (the default): `open ~/Applications/Kaban.app --args -serverAddress http://127.0.0.1:4321`.
 4. After it connects, the system asks whether Kaban may send notifications, unless it already has for alerts, sound and badge. Choose **Allow**. The log has `permission-request alert+sound+badge granted` (or no `permission-request` entry if it had already asked), then a `permission … badge=enabled` entry. The Dock shows the badge `1`. Settings read `Banners are allowed`, with no Dock badge line and no `Open System Settings` button.
 5. `move alpha task-0001 needs-input`. A banner appears within 2 seconds: title `Needs your answer`, subtitle `Alpha project`, text `task-0001 Pick a database`. The log shows `posted alpha/task-0001` (or `post-failed alpha/task-0001 <domain> <code>` if the system refused it). The badge reads `2`.
-6. Click the banner. The board window comes to the front; the log shows `load http://127.0.0.1:4321/boards/alpha` if the server serves pages, or `explain no-web-app` with the server's first slice.
+6. Click the banner. The board window comes to the front; the log shows `load http://127.0.0.1:4321/boards/alpha/cards/task-0001` if the server serves pages, or `explain no-web-app` with the server's first slice.
 7. `move alpha task-0001 implement`. The log shows `withdrawn alpha/task-0001`; open Notification Centre and check the banner is gone. The badge reads `1`.
 8. **Badge turned off in System Settings**, which is also **Badge off, banners on**: move one more card to `approve` so the Dock shows `2`. In System Settings › Notifications › Kaban, turn off **Badge application icon**, then bring Kaban to the front. The log has a `permission` entry with `badge=disabled`; the Dock no longer shows the badge (the log still writes `badge` entries); Settings read `Banners are allowed` and `Dock badges are turned off for Kaban in System Settings`, with an `Open System Settings` button. With `Show in menu bar` off, Settings also show `Turn on Show in menu bar to see the count without the Dock badge.`; turning on `Show in menu bar` removes that text and shows the item with the count (task 9.1). Turn **Badge application icon** back on: the badge `2` returns.
 9. Quit Kaban, rebuild and reinstall (`scripts/build.sh && scripts/install.sh`), and launch it again as in step 3. Open Settings: note whether it still reads `Banners are allowed`, or whether the system asks again (the ad-hoc signature changes with every build).
@@ -89,10 +109,10 @@ Record the results in "Platform notes" and tick 1.7.
 
 1. Open Accessibility Inspector: `open "/Applications/Xcode.app/Contents/Applications/Accessibility Inspector.app"`.
 2. Launch `open ~/Applications/Kaban.app --args -serverAddress http://127.0.0.1:4999 -showMenuBarItem YES -showBanners NO` (nothing needs to listen on 4999) and press ⌘,. Inspect: `settings.serverAddress` shows `http://127.0.0.1:4999`, `settings.showMenuBarItem` is on, `settings.showBanners` is off, `settings.status` reads `Connecting to http://127.0.0.1:4999…` and, after 10 seconds, `Not connected: can't reach http://127.0.0.1:4999`.
-3. Quit, and launch with no arguments. Settings should show `http://127.0.0.1:4100`, `Show in menu bar` off and `Show banners for questions` on: the overrides were not kept.
-4. In the address field, enter each of `https://127.0.0.1:4100`, `http://192.168.1.5:4100`, `http://127.0.0.1`, `http://127.0.0.1:4100/boards` and `127.0.0.1:4100`, pressing Return after each: each shows the message `settings.serverAddress.error` under the field, and the status line still names `http://127.0.0.1:4100`. Then enter `http://localhost:4200`: it is accepted and the status line names it.
+3. Quit, and launch with no arguments. Settings should show `http://127.0.0.1:4180`, `Show in menu bar` off and `Show banners for questions` on: the overrides were not kept.
+4. In the address field, enter each of `https://127.0.0.1:4180`, `http://192.168.1.5:4180`, `http://127.0.0.1`, `http://127.0.0.1:4180/boards` and `127.0.0.1:4180`, pressing Return after each: each shows the message `settings.serverAddress.error` under the field, and the status line still names `http://127.0.0.1:4180`. Then enter `http://localhost:4200`: it is accepted and the status line names it.
 5. Launch with `-serverAddress https://example.org` and check the log for `override-ignored serverAddress`.
-6. Put the address back to `http://127.0.0.1:4100` and quit. Tick 4.1.
+6. Put the address back to `http://127.0.0.1:4180` and quit. Tick 4.1.
 
 ## Task 4.3: clicking the Dock icon, and seeing the badge and icon
 

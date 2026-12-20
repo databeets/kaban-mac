@@ -9,7 +9,7 @@ The app:
 - optionally shows a small menu bar item with the count, the waiting cards and the connection state;
 - opens the board itself, the Kaban web app, in a window.
 
-Status: built and tested as a universal macOS Release app against a live Kaban server, with Overview Dock badge counts and notification card deep-links (see archived changes in `openspec/changes/archive/` and remaining manual UI checks in `docs/manual-steps.md`).
+Status: built and tested as a universal macOS Release app against a live Kaban server, with Overview Dock badge counts and notification card deep-links. Why it is built this way is in `docs/design-notes.md`; the manual UI checks still to do are in `docs/manual-steps.md`.
 
 ## What it needs from the Kaban server
 
@@ -80,13 +80,8 @@ To remove the app: quit it, delete `~/Applications/Kaban.app`, and delete its se
 
 ## How work is done here
 
-- Requirements live as OpenSpec changes in `openspec/`. A change is approved before any code is written.
-- Acceptance checks are written from the scenarios, kept apart from the implementation, before it is built.
-
-## Setup
-
-- Install the OpenSpec CLI, for example with Homebrew: `brew install openspec`.
-- Turn off its usage telemetry before first use: `openspec config set telemetry.enabled false`, or set `OPENSPEC_TELEMETRY=0` (and `DO_NOT_TRACK=1`) when running it.
+- The app's behaviour is checked by this repo's `swift test` and `xcodebuild` suites (the quality gate, `scripts/test.sh`), and the server's contract by the Kaban server's OpenAPI snapshots and test suites.
+- Design decisions and their reasons are in `docs/design-notes.md`. Where this README cites "decision N" or "task N.N", the numbers are those of the app's first change, whose decisions are kept there and whose task list survives as the labels in `docs/manual-steps.md`.
 
 ## Platform notes
 
@@ -112,7 +107,7 @@ Observed on this project's build Mac (macOS 27.2.1, Xcode 27.2) while proving th
 
 ## Deviations from the design
 
-Each is the smallest change that worked on this Mac; the decisions are those of the change's `design.md`.
+Each is the smallest change that worked on this Mac; the decisions are those of the first change, in `docs/design-notes.md`.
 
 - **The board window is an AppKit window, not a SwiftUI `Window` scene (decisions 2 and 4).** Clicking the Dock icon, a banner and a menu entry must open the one window at a board from AppKit code (the app delegate and the notification delegate), where SwiftUI's `openWindow` is not available. `BoardWindowModel` owns one `NSWindow`, titled `Kaban`, with SwiftUI content in an `NSHostingController`, and reuses it. The settings window and the menu bar item stay SwiftUI scenes. Observed: one window at launch, reused after closing, no second window from new-window requests.
 - **Opening Settings from the board window (decision 2).** There is no supported way to open the SwiftUI settings window from outside a SwiftUI scene, so `Open Settings` performs the app menu's own `Settings…` item. Observed with a throwaway build: the settings window opens. The menu bar item's menu uses SwiftUI's `SettingsLink`.
